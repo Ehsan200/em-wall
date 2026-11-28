@@ -293,6 +293,19 @@ func pickAgile(sl xray.DialerSlot, byTag map[string]nodeStatus, old agilePick) (
 			alive = ok
 		}
 	}
+	// …and while any member proven to carry the masters is alive, the pick
+	// is made among those only (see keepProven).
+	if len(sl.Proven) > 0 {
+		var ok []cand
+		for _, c := range alive {
+			if slices.Contains(sl.Proven, c.key) {
+				ok = append(ok, c)
+			}
+		}
+		if len(ok) > 0 {
+			alive = ok
+		}
+	}
 	sort.SliceStable(alive, func(i, j int) bool {
 		if alive[i].cost != alive[j].cost {
 			return alive[i].cost < alive[j].cost
