@@ -187,6 +187,20 @@ func (a *App) BulkUpdateRules(ids []int64, action, iface string, ackExits bool) 
 	return out, err
 }
 
+// BulkSetRulesEnabled enables or disables every rule in ids.
+func (a *App) BulkSetRulesEnabled(ids []int64, enabled bool) (ipc.GroupsBulkResult, error) {
+	var out ipc.GroupsBulkResult
+	err := a.call(ipc.MethodRulesBulkSetEnabled, ipc.RulesBulkSetEnabledParams{IDs: ids, Enabled: enabled}, &out)
+	return out, err
+}
+
+// BulkDeleteRules deletes every rule in ids.
+func (a *App) BulkDeleteRules(ids []int64) (ipc.GroupsBulkResult, error) {
+	var out ipc.GroupsBulkResult
+	err := a.call(ipc.MethodRulesBulkDelete, ipc.RulesBulkDeleteParams{IDs: ids}, &out)
+	return out, err
+}
+
 func (a *App) GetSetting(key, def string) (string, error) {
 	var out struct {
 		Value string `json:"value"`

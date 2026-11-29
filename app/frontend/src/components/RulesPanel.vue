@@ -4,7 +4,7 @@ import { startPoll } from '../poll';
 import {
   ListRules, AddRule, UpdateRule, DeleteRule, Interfaces,
   Groups, ApplyGroup, SyncGroup, DeleteGroupRules, SetGroupEnabled,
-  ListProxies, ListXray, ListXraySets, BulkUpdateRules, RuleExitIP,
+  ListProxies, ListXray, ListXraySets, BulkUpdateRules, BulkSetRulesEnabled, BulkDeleteRules, RuleExitIP,
   DeleteCustomGroup, GroupsSyncTag,
 } from '../../wailsjs/go/main/App';
 import type { ipc } from '../../wailsjs/go/models';
@@ -329,11 +329,76 @@ async function onMovedToGroup() {
   emit('changed');
 }
 
+// Target filter: '' = any. Keys come from ruleTargetKeys — a rule bound
+// to several outbounds (xray:a,b) matches each of them.
+const targetFilter = ref<string>('');
+// Status filter: all / enabled / disabled.
+const statusFilter = ref<'all' | 'on' | 'off'>('all');
+
+function ruleTargetKeys(r: ipc.RuleDTO): string[] {
+  if (r.action === 'block') return ['block'];
+  const f = r.interface || '';
+  if (!f) return ['direct'];
+  if (ruleIsSub(f)) return ['sub:' + ruleSubName(f)];
+  if (ruleIsSet(f)) return ['set:' + ruleSetName(f)];
+  if (ruleIsXray(f)) return ruleXrayNames(f).map(n => 'xray:' + n);
+  if (ruleIsProxy(f)) return ruleProxyKeys(f).map(n => 'proxy:' + n);
+  return ['iface:' + f];
+}
+
+const TARGET_KIND_LABEL: Record<string, string> = {
+  set: 'Set', xray: 'Xray', proxy: 'Proxy', sub: 'Subscription', iface: 'Interface',
+};
+const TARGET_KIND_ORDER = ['block', 'direct', 'set', 'sub', 'xray', 'proxy', 'iface'];
+
+// Options for the target filter: every target some rule uses, with a
+// rule count, grouped by kind (sets first — the usual thing to retire).
+const targetFilterOptions = computed(() => {
+  const counts = new Map<string, number>();
+  for (const r of rules.value) {
+    for (const k of new Set(ruleTargetKeys(r))) counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  const kindOf = (k: string) => (k === 'block' || k === 'direct') ? k : k.slice(0, k.indexOf(':'));
+  return [...counts.entries()]
+    .sort(([a], [b]) => {
+      const d = TARGET_KIND_ORDER.indexOf(kindOf(a)) - TARGET_KIND_ORDER.indexOf(kindOf(b));
+      return d !== 0 ? d : a.localeCompare(b);
+    })
+    .map(([k, n]) => {
+      const kind = kindOf(k);
+      const label = k === 'block' ? 'Blocked'
+        : k === 'direct' ? 'Default route'
+        : `${TARGET_KIND_LABEL[kind] ?? kind} · ${k.slice(kind.length + 1)}`;
+      return { value: k, label, hint: `${n} rule${n === 1 ? '' : 's'}` };
+    });
+});
+
+// Drop a target filter whose last rule went away (e.g. after bulk delete).
+watch(targetFilterOptions, opts => {
+  if (targetFilter.value && !opts.some(o => o.value === targetFilter.value)) targetFilter.value = '';
+});
+
+const filtersActive = computed(() =>
+  !!search.value.trim() || !!targetFilter.value || statusFilter.value !== 'all');
+
+function clearFilters() {
+  search.value = '';
+  targetFilter.value = '';
+  statusFilter.value = 'all';
+}
+
 const filteredRules = computed<ipc.RuleDTO[]>(() => {
   const q = search.value.trim().toLowerCase();
-  if (!q) return rules.value;
+  const t = targetFilter.value;
+  const st = statusFilter.value;
+  if (!q && !t && st === 'all') return rules.value;
   return rules.value.filter(r => {
+    if (st === 'on' && !r.enabled) return false;
+    if (st === 'off' && r.enabled) return false;
+    if (t && !ruleTargetKeys(r).includes(t)) return false;
+    if (!q) return true;
     if (r.pattern.toLowerCase().includes(q)) return true;
+    if ((r.interface || '').toLowerCase().includes(q)) return true;
     const g = groupForRule(r);
     return g ? matchesGroup(g, q) : false;
   });
@@ -874,6 +939,52 @@ async function applyBulkNow() {
   }
 }
 
+// Bulk enable/disable/delete of the selection. Delete asks twice (click,
+// then "Confirm delete" within 3s), like the per-row delete.
+function bulkSetEnabled(enabled: boolean) {
+  return run('bulk', () => bulkSetEnabledNow(enabled));
+}
+async function bulkSetEnabledNow(enabled: boolean) {
+  if (selected.value.size === 0) return;
+  try {
+    await BulkSetRulesEnabled([...selected.value], enabled);
+    error.value = '';
+    await refresh();
+    emit('changed');
+  } catch (e: any) {
+    error.value = e?.message || String(e);
+  }
+}
+
+const bulkDeleteArmed = ref(false);
+let bulkDeleteTimer: number | undefined;
+function askBulkDelete() {
+  if (bulkDeleteArmed.value) {
+    if (bulkDeleteTimer) window.clearTimeout(bulkDeleteTimer);
+    bulkDeleteArmed.value = false;
+    return run('bulk', () => bulkDeleteNow());
+  }
+  bulkDeleteArmed.value = true;
+  if (bulkDeleteTimer) window.clearTimeout(bulkDeleteTimer);
+  bulkDeleteTimer = window.setTimeout(() => { bulkDeleteArmed.value = false; }, 3000);
+}
+async function bulkDeleteNow() {
+  if (selected.value.size === 0) return;
+  try {
+    await BulkDeleteRules([...selected.value]);
+    error.value = '';
+    selected.value = new Set();
+    bulk.value = null;
+    await refresh();
+    emit('changed');
+  } catch (e: any) {
+    error.value = e?.message || String(e);
+  }
+}
+
+// Selection state relative to what's enabled, for the toolbar buttons.
+const selectedEnabledCount = computed(() => selectedRules.value.filter(r => r.enabled).length);
+
 // ---- Inline edit ------------------------------------------------------
 
 type EditState = {
@@ -1302,8 +1413,21 @@ onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); });
          name/description/patterns and rule pattern. -->
     <div class="row search-row" style="gap: 8px; margin-bottom: 10px" data-tour="rules-search">
       <input v-model="search" type="search"
-             placeholder="Search rules and groups (e.g. docker, anthropic, *.openai.com)"
+             placeholder="Search rules and groups (e.g. docker, anthropic, *.openai.com, xrayset:nj)"
              style="flex: 1" />
+      <SearchSelect v-model="targetFilter" :options="targetFilterOptions" allow-empty
+                    placeholder="Any target" search-placeholder="search sets, xray, proxies…"
+                    style="width: 220px" title="Show only rules that use this set / xray / proxy / subscription / interface" />
+      <div class="row" style="gap: 0" title="Filter by rule state">
+        <button :class="['seg', {active: statusFilter === 'all'}]" @click="statusFilter = 'all'">All</button>
+        <button :class="['seg', {active: statusFilter === 'on'}]" @click="statusFilter = 'on'">On</button>
+        <button :class="['seg', {active: statusFilter === 'off'}]" @click="statusFilter = 'off'">Off</button>
+      </div>
+      <button v-if="filtersActive" @click="clearFilters" title="Clear search and filters">Clear</button>
+      <button v-if="(targetFilter || statusFilter !== 'all') && filteredRules.length"
+              @click="selectAllVisible" title="Select every rule matching the filters, then act on them in bulk">
+        Select {{ filteredRules.length }}
+      </button>
       <span class="muted" style="font-size: 11px; min-width: 140px; text-align: right">
         <template v-if="loaded">
           {{ filteredGroups.length }} / {{ knownGroups.length }} groups ·
@@ -1553,9 +1677,17 @@ onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); });
       <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
         <strong>{{ selectedCount }} selected</strong>
         <button v-if="!bulk" class="primary" @click="openBulk">Change to…</button>
+        <button @click="bulkSetEnabled(true)" :disabled="isBusy('bulk') || selectedEnabledCount === selectedRules.length"
+                title="Enable every selected rule">Enable</button>
+        <button @click="bulkSetEnabled(false)" :disabled="isBusy('bulk') || selectedEnabledCount === 0"
+                title="Disable every selected rule — kept, just skipped during matching">Disable</button>
+        <button :class="bulkDeleteArmed ? 'danger' : 'danger-outline'" @click="askBulkDelete" :disabled="isBusy('bulk')"
+                title="Delete every selected rule">
+          {{ bulkDeleteArmed ? `Confirm delete ${selectedCount}` : 'Delete' }}
+        </button>
         <button @click="selectAllVisible"
                 :disabled="selectedCount === filteredRules.length"
-                title="Add every rule matching the current search to the selection">
+                title="Select every rule matching the current search and filters">
           Select all visible ({{ filteredRules.length }})
         </button>
         <button @click="openMoveToGroup" title="Add the selected rules' patterns to a custom group, then delete the rules">

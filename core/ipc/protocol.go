@@ -33,6 +33,8 @@ const (
 	MethodRulesAdd               = "rules.add"
 	MethodRulesUpdate            = "rules.update"
 	MethodRulesBulkUpdate        = "rules.bulk-update"
+	MethodRulesBulkSetEnabled    = "rules.bulk-set-enabled"
+	MethodRulesBulkDelete        = "rules.bulk-delete"
 	MethodRulesDelete            = "rules.delete"
 	MethodSettingsGet            = "settings.get"
 	MethodSettingsSet            = "settings.set"
@@ -352,6 +354,19 @@ type RulesBulkUpdateParams struct {
 	// from more than one exit IP (docs/xray-sub-exit.md). Without it such
 	// a write fails with an error starting "multi-exit:".
 	AckExits bool `json:"ackExits,omitempty"`
+}
+
+// RulesBulkSetEnabledParams enables or disables every rule in IDs.
+// IDs that no longer exist are skipped.
+type RulesBulkSetEnabledParams struct {
+	IDs     []int64 `json:"ids"`
+	Enabled bool    `json:"enabled"`
+}
+
+// RulesBulkDeleteParams deletes every rule in IDs. IDs that no longer
+// exist are skipped.
+type RulesBulkDeleteParams struct {
+	IDs []int64 `json:"ids"`
 }
 
 type SettingsGetParams struct {

@@ -216,6 +216,70 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 		return ipc.GroupsBulkResult{Affected: len(touched), RuleIDs: touched}, nil
 	})
 
+	// Bulk enable/disable: flips Enabled on every rule in IDs, skipping
+	// rows already in the wanted state. Disabling flushes the rule's
+	// per-host routes and proxy mappings, same as the group toggle.
+	s.Handle(ipc.MethodRulesBulkSetEnabled, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p ipc.RulesBulkSetEnabledParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if len(p.IDs) == 0 {
+			return nil, fmt.Errorf("no rule IDs given")
+		}
+		touched := []int64{}
+		for _, id := range p.IDs {
+			r, err := d.store.Get(ctx, id)
+			if err != nil {
+				if errors.Is(err, rules.ErrNotFound) {
+					continue
+				}
+				return nil, err
+			}
+			if r.Enabled == p.Enabled {
+				continue
+			}
+			r.Enabled = p.Enabled
+			if err := d.store.Update(ctx, r); err != nil {
+				return nil, err
+			}
+			if !p.Enabled {
+				_ = d.router.RemoveByRule(ctx, r.ID)
+				d.proxyTable.RemoveByRule(r.ID)
+			}
+			touched = append(touched, r.ID)
+		}
+		_ = d.engine.Reload(ctx)
+		d.reconcileIPRoutes(ctx)
+		return ipc.GroupsBulkResult{Affected: len(touched), RuleIDs: touched}, nil
+	})
+
+	// Bulk delete: removes every rule in IDs with one engine reload.
+	s.Handle(ipc.MethodRulesBulkDelete, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p ipc.RulesBulkDeleteParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if len(p.IDs) == 0 {
+			return nil, fmt.Errorf("no rule IDs given")
+		}
+		touched := []int64{}
+		for _, id := range p.IDs {
+			_ = d.router.RemoveByRule(ctx, id)
+			d.proxyTable.RemoveByRule(id)
+			if err := d.store.Delete(ctx, id); err != nil {
+				if errors.Is(err, rules.ErrNotFound) {
+					continue
+				}
+				return nil, err
+			}
+			touched = append(touched, id)
+		}
+		_ = d.engine.Reload(ctx)
+		d.reconcileIPRoutes(ctx)
+		return ipc.GroupsBulkResult{Affected: len(touched), RuleIDs: touched}, nil
+	})
+
 	s.Handle(ipc.MethodRulesDelete, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var p ipc.RulesDeleteParams
 		if err := json.Unmarshal(raw, &p); err != nil {
