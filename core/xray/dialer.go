@@ -170,19 +170,6 @@ type DialerSlot struct {
 	// the fallback. Still a ranking, not an exclusion.
 	Broken []string
 
-	// Proven are member keys the path prober has seen carry every master on
-	// the slot — a URL test through each master chained over that one
-	// member passed, and nothing has failed since. A ping only says a node
-	// reaches the probe URL; it says nothing about whether the node reaches
-	// the master's server (a pool on two subscriptions can hold a dozen fast
-	// nodes that can't). When any are present, Generate costs every other
-	// usable member behind them, caps the balancer's spread at their count
-	// and takes the fallback from them, and the shortlist and agile pick
-	// choose only among them. Empty (nothing tested yet, or nothing passed)
-	// leaves the old ranking. Never set on an exit-only slot: it has no
-	// master to test.
-	Proven []string
-
 	// Exits are subscriptions that rules use as an exit through this slot
 	// (docs/xray-sub-exit.md): the hidden proxy row SubProxyName(SubID)
 	// points at the slot inbound. A master slot carries one only when its
@@ -225,34 +212,6 @@ func (s DialerSlot) brokenSet() map[string]bool {
 	out := make(map[string]bool, len(s.Broken))
 	for _, k := range s.Broken {
 		out[k] = true
-	}
-	return out
-}
-
-// provenSet returns the Proven keys that are present, usable members (not
-// in broken) as a set; nil when there are none, or when every usable member
-// is proven — then the tier singles nothing out.
-func (s DialerSlot) provenSet(broken map[string]bool) map[string]bool {
-	if len(s.Proven) == 0 {
-		return nil
-	}
-	want := make(map[string]bool, len(s.Proven))
-	for _, k := range s.Proven {
-		want[k] = true
-	}
-	out := map[string]bool{}
-	usable := 0
-	for _, m := range s.Members {
-		if broken[m.Key] {
-			continue
-		}
-		usable++
-		if want[m.Key] {
-			out[m.Key] = true
-		}
-	}
-	if len(out) == 0 || len(out) == usable {
-		return nil
 	}
 	return out
 }

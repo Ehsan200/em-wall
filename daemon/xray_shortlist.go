@@ -154,7 +154,6 @@ func (sl *slotShortlist) observe(slots []xray.DialerSlot, byTag map[string]nodeS
 			}
 		}
 		dropBroken(scores, slot.Broken)
-		keepProven(scores, slot.Proven)
 		// A member that doesn't qualify this round starts over next time:
 		// its old average says nothing about the node that comes back.
 		sl.smooth[slot.Master] = scores
@@ -273,34 +272,6 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
-}
-
-// keepProven narrows a round's scores to the members the path prober has
-// seen carry every master on the slot (DialerSlot.Proven), when any of them
-// qualifies: a fast ping from a node that can't reach the master's server
-// is worth nothing to the master. With none qualifying it leaves the
-// scores alone — the prober hasn't found a carrier yet, or the proven ones
-// are down, and the ordinary ranking is the best guess.
-func keepProven(scores map[string]time.Duration, proven []string) {
-	if len(proven) == 0 {
-		return
-	}
-	ok := make(map[string]bool, len(proven))
-	found := false
-	for _, k := range proven {
-		ok[k] = true
-		if _, in := scores[k]; in {
-			found = true
-		}
-	}
-	if !found {
-		return
-	}
-	for k := range scores {
-		if !ok[k] {
-			delete(scores, k)
-		}
-	}
 }
 
 // dropBroken removes the path prober's broken members (DialerSlot.Broken)

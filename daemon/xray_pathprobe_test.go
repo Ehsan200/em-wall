@@ -112,16 +112,14 @@ func TestPathProberChainPerMaster(t *testing.T) {
 // Each round tests the carriers plus the best-pinging members whose
 // verdict is due, and every master over each of them; a fresh pass is not
 // re-tested until it goes stale, a broken member waits pathBadRecheck.
-// Until the slot has SlotShortlistSize proven members a round takes
-// pathProbeDiscovery candidates, after that pathProbeCandidates.
 func TestPathProberPlan(t *testing.T) {
 	now := time.Unix(1000, 0)
 	p := newTestProber(&now)
-	keys := []string{"c1", "c2", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "dead"}
+	keys := []string{"c1", "c2", "x1", "x2", "x3", "x4", "x5", "dead"}
 	sl := pathSlot(keys...)
 	sl.Preferred = []string{"c1", "c2"}
 	byTag := map[string]nodeStatus{}
-	for i, k := range keys[:11] {
+	for i, k := range keys[:7] {
 		byTag[xray.SlotMemberTag(0, k)] = pingStatus(int64(100 + 10*i))
 	}
 	var dead nodeStatus
@@ -138,11 +136,10 @@ func TestPathProberPlan(t *testing.T) {
 		return out
 	}
 	jobs := p.plan([]xray.DialerSlot{sl}, byTag)
-	want := []string{"c1", "c2", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8"}
-	if got := members(jobs); !slices.Equal(got, want) {
-		t.Fatalf("tested = %v, want carriers + %d best candidates (nothing proven yet)", got, pathProbeDiscovery)
+	if got := members(jobs); !slices.Equal(got, []string{"c1", "c2", "x1", "x2", "x3", "x4"}) {
+		t.Fatalf("tested = %v, want carriers + %d best candidates", got, pathProbeCandidates)
 	}
-	if len(jobs) != len(want)*3 {
+	if len(jobs) != 6*3 {
 		t.Fatalf("jobs = %d, want a transfer and a chain per master for each", len(jobs))
 	}
 	var res []pathResult
@@ -152,109 +149,12 @@ func TestPathProberPlan(t *testing.T) {
 	p.record(res)
 
 	now = now.Add(pathProbeInterval)
-	if got := members(p.plan([]xray.DialerSlot{sl}, byTag)); !slices.Equal(got, []string{"c1", "c2", "x9"}) {
+	if got := members(p.plan([]xray.DialerSlot{sl}, byTag)); !slices.Equal(got, []string{"c1", "c2", "x5"}) {
 		t.Fatalf("tested = %v, want carriers + the one member still unverified", got)
 	}
 	now = now.Add(pathGoodTTL)
-	if got := members(p.plan([]xray.DialerSlot{sl}, byTag)); len(got) != 2+pathProbeCandidates {
-		t.Fatalf("tested = %v, want carriers + %d stale passes re-tested", got, pathProbeCandidates)
-	}
-}
-
-// A member is proven once its chain test passed for every master on the
-// slot; a witnessed failure (chain or transfer) takes it out at once, a
-// failure nobody else witnessed doesn't, and an exit-only slot has none.
-func TestPathProberProven(t *testing.T) {
-	now := time.Unix(1000, 0)
-	p := newTestProber(&now)
-	sl := pathSlot("fin", "ger", "uk")
-
-	// fin carries both masters, ger only m1, uk nothing; nobody else tested.
-	p.record([]pathResult{
-		chainRes("m1", "fin", true), chainRes("m2", "fin", true),
-		chainRes("m1", "ger", true), chainRes("m2", "ger", false),
-		chainRes("m1", "uk", false), chainRes("m2", "uk", false),
-	})
-	if got := p.proven(sl); !slices.Equal(got, []string{"fin"}) {
-		t.Fatalf("proven = %v, want [fin] (ger fails alias m2)", got)
-	}
-
-	// Every chain fails, unwitnessed: the master's server or the link.
-	now = now.Add(time.Minute)
-	p.record([]pathResult{chainRes("m1", "fin", false), chainRes("m1", "ger", false)})
-	if got := p.proven(sl); !slices.Equal(got, []string{"fin"}) {
-		t.Fatalf("proven = %v after an unwitnessed failure, want [fin]", got)
-	}
-
-	// A witnessed strike — one, not yet broken — is enough to lose it.
-	now = now.Add(time.Minute)
-	p.record([]pathResult{chainRes("m1", "fin", false), chainRes("m1", "ger", true)})
-	if got := p.proven(sl); len(got) != 0 {
-		t.Fatalf("proven = %v after fin was struck", got)
-	}
-	now = now.Add(time.Minute)
-	p.record([]pathResult{chainRes("m1", "fin", true), chainRes("m2", "ger", true)})
-	if got := p.proven(sl); !slices.Equal(got, []string{"fin", "ger"}) {
-		t.Fatalf("proven = %v, want both after passing again", got)
-	}
-
-	// A transfer strike counts too.
-	now = now.Add(time.Minute)
-	p.record([]pathResult{transfer("ger", false), transfer("fin", true)})
-	if got := p.proven(sl); !slices.Equal(got, []string{"fin"}) {
-		t.Fatalf("proven = %v, want ger out on a transfer strike", got)
-	}
-
-	exit := xray.DialerSlot{Master: xray.ExitOwner("s"), ExitOnly: true, Members: sl.Members}
-	if got := p.proven(exit); got != nil {
-		t.Fatalf("proven = %v for an exit-only slot", got)
-	}
-}
-
-// The shortlist seats only proven members while one qualifies, and goes
-// back to the plain ranking when none does.
-func TestShortlistPrefersProven(t *testing.T) {
-	sl := newSlotShortlist()
-	slot := pathSlot("fast", "mid", "slow")
-	byTag := map[string]nodeStatus{
-		xray.SlotMemberTag(0, "fast"): pingStatus(100),
-		xray.SlotMemberTag(0, "mid"):  pingStatus(400),
-		xray.SlotMemberTag(0, "slow"): pingStatus(900),
-	}
-	sl.observe([]xray.DialerSlot{slot}, byTag)
-	if got := sl.picks["m1"]; !slices.Equal(got, []string{"fast", "mid"}) {
-		t.Fatalf("picks = %v, want the two fastest", got)
-	}
-	slot.Proven = []string{"slow"}
-	sl.observe([]xray.DialerSlot{slot}, byTag)
-	if got := sl.picks["m1"]; !slices.Equal(got, []string{"slow"}) {
-		t.Fatalf("picks = %v, want only the proven member", got)
-	}
-	// The proven member stops answering: rank the rest again.
-	delete(byTag, xray.SlotMemberTag(0, "slow"))
-	sl.observe([]xray.DialerSlot{slot}, byTag)
-	if got := sl.picks["m1"]; !slices.Equal(got, []string{"fast", "mid"}) {
-		t.Fatalf("picks = %v, want the plain ranking with no proven member alive", got)
-	}
-}
-
-func TestAgilePrefersProven(t *testing.T) {
-	slot := pathSlot("fast", "mid", "slow")
-	slot.Strategy = xray.StrategyAgile
-	slot.Proven = []string{"mid", "slow"}
-	byTag := map[string]nodeStatus{
-		xray.SlotMemberTag(0, "fast"): pingStatus(100),
-		xray.SlotMemberTag(0, "mid"):  pingStatus(400),
-		xray.SlotMemberTag(0, "slow"): pingStatus(900),
-	}
-	pk, ok := pickAgile(slot, byTag, agilePick{})
-	if !ok || slices.Contains(pk.active, "fast") || pk.spare == "fast" {
-		t.Fatalf("pick = %+v, want fast (unproven) left out", pk)
-	}
-	delete(byTag, xray.SlotMemberTag(0, "mid"))
-	delete(byTag, xray.SlotMemberTag(0, "slow"))
-	if pk, ok := pickAgile(slot, byTag, agilePick{}); !ok || !slices.Equal(pk.active, []string{"fast"}) {
-		t.Fatalf("pick = %+v, want fast when no proven member is alive", pk)
+	if got := members(p.plan([]xray.DialerSlot{sl}, byTag)); len(got) != 6 {
+		t.Fatalf("tested = %v, want stale passes re-tested", got)
 	}
 }
 
