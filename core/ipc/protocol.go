@@ -35,6 +35,7 @@ const (
 	MethodRulesBulkUpdate        = "rules.bulk-update"
 	MethodRulesBulkSetEnabled    = "rules.bulk-set-enabled"
 	MethodRulesBulkDelete        = "rules.bulk-delete"
+	MethodRulesBulkRestore       = "rules.bulk-restore"
 	MethodRulesDelete            = "rules.delete"
 	MethodSettingsGet            = "settings.get"
 	MethodSettingsSet            = "settings.set"
@@ -367,6 +368,37 @@ type RulesBulkSetEnabledParams struct {
 // exist are skipped.
 type RulesBulkDeleteParams struct {
 	IDs []int64 `json:"ids"`
+}
+
+// RuleRestoreItem is one deleted rule to re-create: the fields of the
+// RuleDTO the UI kept before deleting it. The ID is not reused.
+type RuleRestoreItem struct {
+	Pattern   string `json:"pattern"`
+	Action    string `json:"action"`
+	Interface string `json:"interface"`
+	Enabled   bool   `json:"enabled"`
+}
+
+// RulesBulkRestoreParams re-creates rules the UI just deleted (Undo).
+// Each rule is validated like rules.add; one that can't be restored is
+// reported in the result, not fatal to the batch. The one batch-wide
+// refusal is a multi-exit subscription whose exits changed past what the
+// user accepted (error starting "multi-exit:", nothing written): AckSubs
+// names the subscriptions the user has since confirmed.
+type RulesBulkRestoreParams struct {
+	Rules   []RuleRestoreItem `json:"rules"`
+	AckSubs []string          `json:"ackSubs,omitempty"`
+}
+
+// RuleRestoreSkip is a rule bulk-restore did not re-create.
+type RuleRestoreSkip struct {
+	Pattern string `json:"pattern"`
+	Reason  string `json:"reason"` // "exists" when the pattern is back already
+}
+
+type RulesBulkRestoreResult struct {
+	Restored []RuleDTO         `json:"restored"`
+	Skipped  []RuleRestoreSkip `json:"skipped"`
 }
 
 type SettingsGetParams struct {

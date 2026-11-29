@@ -201,6 +201,14 @@ func (a *App) BulkDeleteRules(ids []int64) (ipc.GroupsBulkResult, error) {
 	return out, err
 }
 
+// BulkRestoreRules re-creates rules just deleted (Undo). ackSubs names the
+// multi-exit subscriptions the user confirmed after a "multi-exit:" refusal.
+func (a *App) BulkRestoreRules(rules []ipc.RuleRestoreItem, ackSubs []string) (ipc.RulesBulkRestoreResult, error) {
+	var out ipc.RulesBulkRestoreResult
+	err := a.call(ipc.MethodRulesBulkRestore, ipc.RulesBulkRestoreParams{Rules: rules, AckSubs: ackSubs}, &out)
+	return out, err
+}
+
 func (a *App) GetSetting(key, def string) (string, error) {
 	var out struct {
 		Value string `json:"value"`

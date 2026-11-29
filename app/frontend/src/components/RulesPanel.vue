@@ -4,7 +4,7 @@ import { startPoll } from '../poll';
 import {
   ListRules, AddRule, UpdateRule, DeleteRule, Interfaces,
   Groups, ApplyGroup, SyncGroup, DeleteGroupRules, SetGroupEnabled,
-  ListProxies, ListXray, ListXraySets, BulkUpdateRules, BulkSetRulesEnabled, BulkDeleteRules, RuleExitIP,
+  ListProxies, ListXray, ListXraySets, BulkUpdateRules, BulkSetRulesEnabled, BulkDeleteRules, BulkRestoreRules, RuleExitIP,
   DeleteCustomGroup, GroupsSyncTag,
 } from '../../wailsjs/go/main/App';
 import type { ipc } from '../../wailsjs/go/models';
@@ -17,6 +17,7 @@ import SubExitNote from './SubExitNote.vue';
 import ExitConfirmDialog from './ExitConfirmDialog.vue';
 import {
   useSubExits, withExitConfirm, ruleIsSub, ruleSubName, verdictShort, ackSubExits, SUB_PREFIX,
+  errIsMultiExit, askExitConfirm, loadSubExits,
 } from '../subExits';
 
 // Local shape for a proxy row — same fields as ipc.ProxyDTO; using a
@@ -970,8 +971,13 @@ function askBulkDelete() {
 }
 async function bulkDeleteNow() {
   if (selected.value.size === 0) return;
+  // Kept for Undo: the DTOs are all a restore needs (pattern, action,
+  // interface, enabled); the daemon hands out new IDs.
+  const doomed = [...selectedRules.value];
   try {
-    await BulkDeleteRules([...selected.value]);
+    const res = await BulkDeleteRules([...selected.value]);
+    const gone = new Set(res?.ruleIds || []);
+    offerUndo(doomed.filter(r => gone.has(r.id)));
     error.value = '';
     selected.value = new Set();
     bulk.value = null;
@@ -979,6 +985,88 @@ async function bulkDeleteNow() {
     emit('changed');
   } catch (e: any) {
     error.value = e?.message || String(e);
+  }
+}
+
+// ---- Undo delete --------------------------------------------------------
+//
+// After a delete (bulk or single row) a bar offers Undo for UNDO_MS, until
+// the next delete replaces it or the panel unmounts. Undo re-creates the
+// kept rules in one rules.bulk-restore call (new IDs). A rule whose pattern
+// was re-added meanwhile, or whose proxy/entry is gone, is skipped and
+// listed. A subscription whose exits changed past what the user accepted
+// is refused with "multi-exit:" like any new binding; we ask, then retry
+// with it in ackSubs.
+type RestoreItem = { pattern: string; action: string; interface: string; enabled: boolean };
+type RestoreResult = {
+  restored: { id: number }[] | null;
+  skipped: { pattern: string; reason: string }[] | null;
+};
+const UNDO_MS = 30_000;
+const undo = ref<{ items: RestoreItem[]; label: string } | null>(null);
+let undoTimer: number | undefined;
+function armUndoTimer() {
+  if (undoTimer) window.clearTimeout(undoTimer);
+  undoTimer = window.setTimeout(() => { undo.value = null; }, UNDO_MS);
+}
+function offerUndo(deleted: ipc.RuleDTO[]) {
+  if (undoTimer) window.clearTimeout(undoTimer);
+  if (deleted.length === 0) { undo.value = null; return; }
+  undo.value = {
+    items: deleted.map(r => ({ pattern: r.pattern, action: r.action, interface: r.interface, enabled: r.enabled })),
+    label: deleted.length === 1 ? `Deleted ${deleted[0].pattern}` : `Deleted ${deleted.length} rules`,
+  };
+  armUndoTimer();
+}
+function dismissUndo() {
+  if (undoTimer) window.clearTimeout(undoTimer);
+  undo.value = null;
+}
+function undoDelete() {
+  return run('undo', () => undoDeleteNow());
+}
+async function undoDeleteNow() {
+  const u = undo.value;
+  if (!u) return;
+  // Hold the bar while the restore (and any exit prompt) is open.
+  if (undoTimer) window.clearTimeout(undoTimer);
+  const ackSubs: string[] = [];
+  try {
+    let res: RestoreResult;
+    for (;;) {
+      try {
+        res = (await BulkRestoreRules(u.items, ackSubs)) as unknown as RestoreResult;
+        break;
+      } catch (e) {
+        if (!errIsMultiExit(e)) throw e;
+        const msg = (e as any)?.message || String(e);
+        const sub = /subscription "([^"]+)"/.exec(msg)?.[1] || '';
+        if (!sub || ackSubs.includes(sub)) throw e;
+        await loadSubExits();
+        if (!(await askExitConfirm(sub, msg.replace(/^.*?multi-exit:\s*/, '')))) {
+          if (undo.value === u) armUndoTimer(); // declined: keep Undo on offer
+          return;
+        }
+        ackSubs.push(sub);
+      }
+    }
+    if (ackSubs.length) await loadSubExits();
+    if (undo.value === u) undo.value = null;
+    const restored = res.restored?.length || 0;
+    const skipped = res.skipped || [];
+    if (skipped.length) {
+      const shown = skipped.slice(0, 5)
+        .map(s => s.reason === 'exists' ? `${s.pattern} (already exists)` : `${s.pattern} (${s.reason})`);
+      const more = skipped.length > shown.length ? `, +${skipped.length - shown.length} more` : '';
+      error.value = `Restored ${restored} rule(s); ${skipped.length} not restored: ${shown.join(', ')}${more}.`;
+    } else {
+      error.value = '';
+    }
+    await refresh();
+    emit('changed');
+  } catch (e: any) {
+    error.value = e?.message || String(e);
+    if (undo.value === u) armUndoTimer();
   }
 }
 
@@ -1203,6 +1291,7 @@ async function confirmDeleteNow(r: ipc.RuleDTO) {
   pendingDelete.value = null;
   try {
     await DeleteRule(r.id);
+    offerUndo([r]);
     await refresh();
     emit('changed');
   } catch (e: any) {
@@ -1399,7 +1488,7 @@ onMounted(() => {
   stopLivePoll = startPoll(refreshLive, 2000);
   stopExitPoll = startPoll(loadExits, 30000);
 });
-onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); });
+onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); if (undoTimer) window.clearTimeout(undoTimer); });
 </script>
 
 <template>
@@ -1673,6 +1762,15 @@ onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); });
          are selected. The first row is always a compact summary; the
          expanded editor (with the action picker and segmented
          interface/app/proxy/xray controls) is mounted on demand. -->
+    <div v-if="undo && selectedCount === 0" class="undo-bar" role="status">
+      <span>{{ undo.label }}</span>
+      <button class="primary" @click="undoDelete" :disabled="isBusy('undo')"
+              title="Put the deleted rules back">
+        {{ isBusy('undo') ? 'Restoring…' : 'Undo' }}
+      </button>
+      <button @click="dismissUndo" :disabled="isBusy('undo')" title="Dismiss">✕</button>
+    </div>
+
     <div v-if="selectedCount > 0" class="bulk-toolbar">
       <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
         <strong>{{ selectedCount }} selected</strong>
@@ -2176,6 +2274,28 @@ tr.rule-selected.rule-iface-down td { background: rgba(255, 111, 111, 0.08); }
   border-radius: 8px;
   padding: 12px 14px;
   margin-bottom: 12px;
+}
+
+.undo-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 14px;
+  margin-bottom: 12px;
+}
+.undo-bar span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .section-check {

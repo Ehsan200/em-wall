@@ -65,6 +65,68 @@ func (d *handlerDeps) reconcileIPRoutes(ctx context.Context) {
 	}
 }
 
+// restoreRules re-creates rules the UI deleted moments ago (Undo). Each is
+// validated like rules.add; a rule that can't come back — its pattern
+// exists again, or the proxy/entry/set it named is gone — is reported in
+// Skipped, never fatal to the rest. New IDs are assigned.
+//
+// Exit confirmation for xraysub: rules: the rule was bound a moment ago, so
+// a subscription whose exits are still within what the user accepted is
+// restored without asking (checkExitAck finds nothing to confirm). One
+// whose exits changed past that acceptance refuses the whole batch with
+// the usual "multi-exit:" error before anything is written; the UI asks
+// and retries with the subscription in AckSubs. Undo is not a way round
+// the confirmation a fresh binding would need.
+func (d *handlerDeps) restoreRules(ctx context.Context, p ipc.RulesBulkRestoreParams) (ipc.RulesBulkRestoreResult, error) {
+	res := ipc.RulesBulkRestoreResult{Restored: []ipc.RuleDTO{}, Skipped: []ipc.RuleRestoreSkip{}}
+	if len(p.Rules) == 0 {
+		return res, fmt.Errorf("no rules given")
+	}
+	acked := map[string]bool{}
+	for _, n := range p.AckSubs {
+		acked[strings.ToLower(strings.TrimSpace(n))] = true
+	}
+	// Validate everything first, so a multi-exit refusal writes nothing.
+	checked := map[string]bool{}
+	var todo []rules.Rule
+	for _, it := range p.Rules {
+		iface := it.Interface
+		if it.Action == string(rules.ActionBlock) {
+			iface = ""
+		}
+		iface, err := d.validateRuleIface(ctx, iface, exitAckSkip)
+		if err != nil {
+			res.Skipped = append(res.Skipped, ipc.RuleRestoreSkip{Pattern: it.Pattern, Reason: err.Error()})
+			continue
+		}
+		if sub := xray.ParseSubName(iface); sub != "" && !checked[sub] {
+			checked[sub] = true
+			if err := d.checkExitAck(ctx, iface, acked[sub]); err != nil {
+				return ipc.RulesBulkRestoreResult{}, err
+			}
+		}
+		todo = append(todo, rules.Rule{
+			Pattern:   it.Pattern,
+			Action:    rules.Action(it.Action),
+			Interface: iface,
+			Enabled:   it.Enabled,
+		})
+	}
+	for _, r := range todo {
+		added, err := d.store.Add(ctx, r)
+		if err != nil {
+			reason := err.Error()
+			if errors.Is(err, rules.ErrDuplicate) {
+				reason = "exists"
+			}
+			res.Skipped = append(res.Skipped, ipc.RuleRestoreSkip{Pattern: r.Pattern, Reason: reason})
+			continue
+		}
+		res.Restored = append(res.Restored, ruleToDTO(added))
+	}
+	return res, nil
+}
+
 func registerHandlers(s *ipc.Server, d *handlerDeps) {
 	s.Handle(ipc.MethodStatus, func(ctx context.Context, _ json.RawMessage) (any, error) {
 		list, _ := d.store.List(ctx)
@@ -278,6 +340,24 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 		_ = d.engine.Reload(ctx)
 		d.reconcileIPRoutes(ctx)
 		return ipc.GroupsBulkResult{Affected: len(touched), RuleIDs: touched}, nil
+	})
+
+	// Bulk restore: Undo for a delete. Re-creates the rules the UI kept,
+	// one engine reload for the batch. See restoreRules.
+	s.Handle(ipc.MethodRulesBulkRestore, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p ipc.RulesBulkRestoreParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		res, err := d.restoreRules(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		if len(res.Restored) > 0 {
+			_ = d.engine.Reload(ctx)
+			d.reconcileIPRoutes(ctx)
+		}
+		return res, nil
 	})
 
 	s.Handle(ipc.MethodRulesDelete, func(ctx context.Context, raw json.RawMessage) (any, error) {
