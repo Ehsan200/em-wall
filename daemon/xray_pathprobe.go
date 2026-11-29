@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,18 @@ import (
 // whose verdict is missing, pending or stale, so a pool of twenty doesn't
 // pull twenty transfers a minute through the user's subscription.
 //
+// The other half of the verdict is positive: a member whose chain test
+// passed for every master on the slot, with no strike since, is *proven*
+// (DialerSlot.Proven). A ping says a node reaches the probe URL, not the
+// master's server, so once anything is proven the pool runs on proven
+// members only — shortlist, agile pick, fallback and balancer spread — and
+// unproven ones are next in line, not first (observed: a master on two
+// subscriptions where only three of ~30 nodes could reach its server; the
+// fastest-pinging nodes were all among the others, and the balancer went
+// to them until each had been struck twice). While a slot has fewer than
+// SlotShortlistSize proven members, rounds test pathProbeDiscovery
+// candidates instead of pathProbeCandidates so the tier fills quickly.
+//
 // A failure is only a strike when the same round shows the path works
 // through other members (see record) — the uplink argument used everywhere
 // else: if nothing passes, it's the local link (or, for a chain, the
@@ -52,6 +65,7 @@ const (
 	pathProbeTimeout    = 8 * time.Second
 	pathProbeParallel   = 4
 	pathProbeCandidates = 4
+	pathProbeDiscovery  = 8
 	pathStrikes         = 2
 	// A non-carrier's pass is trusted this long before it is re-tested; a
 	// broken member is re-tested after pathBadRecheck. Carriers are tested
@@ -63,7 +77,14 @@ const (
 type pathRecord struct {
 	strikes   int
 	bad       bool
+	passed    bool // has passed at least once since it was created
 	lastProbe time.Time
+}
+
+// proven: passed, and no witnessed failure since. A failure nobody else
+// witnessed (the uplink, the master's server) changes nothing.
+func (r *pathRecord) proven() bool {
+	return r != nil && r.passed && r.strikes == 0 && !r.bad
 }
 
 // due reports whether a non-carrier member's record wants a test now.
@@ -140,6 +161,42 @@ func (p *pathProber) broken(slot xray.DialerSlot) []string {
 	return out
 }
 
+// proven returns slot's members seen carrying every master on it (see
+// pathRecord.proven), in member order, leaving out any whose transfer test
+// is failing. Nil for a slot with no master: nothing to carry.
+func (p *pathProber) proven(slot xray.DialerSlot) []string {
+	if p == nil {
+		return nil
+	}
+	masters := slot.SlotMasters()
+	if len(masters) == 0 {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.provenLocked(slot, masters)
+}
+
+func (p *pathProber) provenLocked(slot xray.DialerSlot, masters []string) []string {
+	var out []string
+	for _, m := range slot.Members {
+		if n := p.node[m.Key]; n != nil && (n.bad || n.strikes > 0) {
+			continue
+		}
+		ok := true
+		for _, master := range masters {
+			if !p.chain[strings.ToLower(master)][m.Key].proven() {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			out = append(out, m.Key)
+		}
+	}
+	return out
+}
+
 // plan picks this round's tests. Slots with a single member are skipped:
 // there is nothing to choose between.
 func (p *pathProber) plan(slots []xray.DialerSlot, byTag map[string]nodeStatus) []pathJob {
@@ -194,9 +251,10 @@ func (p *pathProber) plan(slots []xray.DialerSlot, byTag map[string]nodeStatus) 
 }
 
 // pickLocked returns the members of slot to test this round: its carriers,
-// then up to pathProbeCandidates more, best observatory score first, whose
-// verdict is due. Members the observatory can't score (dead, too few
-// pings) are left to parking.
+// then up to pathProbeCandidates more (pathProbeDiscovery while the slot
+// has fewer than SlotShortlistSize proven members), best observatory score
+// first, whose verdict is due. Members the observatory can't score (dead,
+// too few pings) are left to parking.
 func (p *pathProber) pickLocked(slot xray.DialerSlot, byTag map[string]nodeStatus, now time.Time) []string {
 	carriers := map[string]bool{}
 	for _, k := range slot.Preferred {
@@ -248,7 +306,11 @@ func (p *pathProber) pickLocked(slot xray.DialerSlot, byTag map[string]nodeStatu
 		}
 		return cands[i].key < cands[j].key
 	})
-	for i := 0; i < len(cands) && i < pathProbeCandidates; i++ {
+	limit := pathProbeCandidates
+	if masters := slot.SlotMasters(); len(masters) > 0 && len(p.provenLocked(slot, masters)) < xray.SlotShortlistSize {
+		limit = pathProbeDiscovery
+	}
+	for i := 0; i < len(cands) && i < limit; i++ {
 		out = append(out, cands[i].key)
 	}
 	return out
@@ -310,6 +372,7 @@ func (p *pathProber) record(results []pathResult) []pathEdge {
 		rec.lastProbe = now
 		if r.ok {
 			rec.strikes = 0
+			rec.passed = true
 			if rec.bad {
 				rec.bad = false
 				edges = append(edges, pathEdge{key: r.key, master: r.master})
@@ -372,7 +435,17 @@ func (s *xraySupervisor) ProbePaths(ctx context.Context) {
 		return
 	}
 	edges := s.paths.record(results)
-	if len(edges) == 0 {
+	// A slot's proven set moving changes its routing (costs, spread,
+	// fallback) as much as a broken edge does. Compared against what the
+	// loaded config was built with, so a change missed by a failed apply
+	// is retried next round.
+	var provenMoved []xray.DialerSlot
+	for _, sl := range slots {
+		if !slices.Equal(s.paths.proven(sl), sl.Proven) {
+			provenMoved = append(provenMoved, sl)
+		}
+	}
+	if len(edges) == 0 && len(provenMoved) == 0 {
 		return
 	}
 	names := poolNodeNamesFrom(ctx, s.xrayStore)
@@ -381,6 +454,15 @@ func (s *xraySupervisor) ProbePaths(ctx context.Context) {
 			return n
 		}
 		return memberDisplayName(k)
+	}
+	for _, sl := range provenMoved {
+		now := s.paths.proven(sl)
+		shown := make([]string, len(now))
+		for i, k := range now {
+			shown[i] = name(k)
+		}
+		s.logger.Printf("xray pool %s: %d of %d node(s) proven to carry %s: [%s]",
+			sl.Master, len(now), len(sl.Members), strings.Join(sl.SlotMasters(), ", "), strings.Join(shown, ", "))
 	}
 	for _, e := range edges {
 		what := "stalls a " + strconv.Itoa(netprobe.DownloadTestBytes>>10) + " KB transfer"

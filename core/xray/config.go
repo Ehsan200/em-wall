@@ -85,6 +85,11 @@ const SlotBalancerTolerance = 0.5
 // xray's float→Duration conversion far from overflow.)
 const slotDemotedCost = 1e12
 
+// slotUnprovenCost ranks a usable member the path prober hasn't seen carry
+// the slot's masters behind every proven one (DialerSlot.Proven), demoted
+// or not, and ahead of broken members (sqrt: ×10⁷).
+const slotUnprovenCost = 1e14
+
 // slotBrokenCost ranks a member the daemon's path prober caught failing
 // behind even the demoted ones (sqrt: ×10⁸, still far from overflow at a
 // 5e9ns deviation).
@@ -372,9 +377,22 @@ func Generate(entries []Config, opt GenerateOptions) ([]byte, error) {
 		if len(broken) >= len(slot.Members) {
 			broken, usable = nil, func(string) bool { return true }
 		}
+		// Proven members (seen carrying every master on the slot) go ahead
+		// of the rest: a ping doesn't show whether a node reaches the
+		// master's server. The spread is capped at their count, or
+		// expected=2 with one proven member would hand every other
+		// connection to an unproven one; xray still steps outside the tier
+		// when the proven members stop answering.
+		proven := slot.provenSet(broken)
+		carrier := usable
+		if proven != nil {
+			carrier = func(k string) bool { return proven[k] }
+			expected = min(expected, len(proven))
+			settings["expected"] = expected
+		}
 		fallback := ""
 		for _, m := range slot.Members {
-			if usable(m.Key) {
+			if carrier(m.Key) {
 				fallback = m.Key
 				break
 			}
@@ -394,6 +412,15 @@ func Generate(entries []Config, opt GenerateOptions) ([]byte, error) {
 				exact(m.Key, slotBrokenCost)
 			}
 		}
+		// Unproven before preferred too: a shortlist that hasn't caught up
+		// with the prober yet must not keep an unproven member ahead.
+		if proven != nil {
+			for _, m := range slot.Members {
+				if !broken[m.Key] && !proven[m.Key] {
+					exact(m.Key, slotUnprovenCost)
+				}
+			}
+		}
 		if pref := slot.presentPreferred(); len(pref) > 0 {
 			for _, k := range pref {
 				exact(k, 1)
@@ -405,7 +432,7 @@ func Generate(entries []Config, opt GenerateOptions) ([]byte, error) {
 				"value":  slotDemotedCost,
 			})
 			for _, k := range pref {
-				if usable(k) {
+				if carrier(k) {
 					fallback = k
 					break
 				}
@@ -414,7 +441,7 @@ func Generate(entries []Config, opt GenerateOptions) ([]byte, error) {
 		if len(costs) > 0 {
 			settings["costs"] = costs
 		}
-		if slot.Fallback != "" && usable(slot.Fallback) {
+		if slot.Fallback != "" && carrier(slot.Fallback) {
 			for _, m := range slot.Members {
 				if m.Key == slot.Fallback {
 					fallback = m.Key

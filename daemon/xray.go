@@ -435,9 +435,11 @@ func (s *xraySupervisor) resolveDialerSlots(ctx context.Context, entries []xray.
 	}
 
 	// After the loops: aliases join a slot after it was built, and a member
-	// that can't carry an alias is as broken for the slot as for its owner.
+	// that can't carry an alias is as broken for the slot as for its owner
+	// (and proven only once it has carried every master on the slot).
 	for i := range slots {
 		slots[i].Broken = s.paths.broken(slots[i])
+		slots[i].Proven = s.paths.proven(slots[i])
 	}
 	s.parker.retain(b.known)
 	s.noPins = b.noPins
