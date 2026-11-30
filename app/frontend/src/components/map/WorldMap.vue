@@ -6,7 +6,7 @@ import { feature, mesh } from 'topojson-client';
 import type { Topology, GeometryCollection } from 'topojson-specification';
 import GroupIcon from '../GroupIcon.vue';
 import HopCard from './HopCard.vue';
-import { buildFlowGeom, buildClusters, fitBox, pointAt } from './geometry';
+import { buildFlowGeom, buildClusters, fitBox, pointAt, seamCenter } from './geometry';
 import type { Cluster, FlowGeom, Track } from './geometry';
 import { fmtRate } from './types';
 import type { ViewFlow } from './types';
@@ -38,18 +38,25 @@ type CountriesTopo = Topology<{ countries: GeometryCollection }>;
 const world = shallowRef<CountriesTopo | null>(null);
 
 // ---- view box: only moves when the rounded hop extent changes ----
+// center: the longitude at the middle of the map, chosen so no path crosses
+// the map's edge (seamCenter). box is in that rotated frame.
+const center = ref(0);
 const box = ref<[number, number, number, number] | null>(null);
 watch(
-  () => (props.fit ? JSON.stringify(fitBox(props.flows.map((f) => f.flow))) : 'null'),
-  (k) => { box.value = JSON.parse(k); },
+  () => {
+    const fl = props.flows.map((f) => f.flow);
+    const c = seamCenter(fl);
+    return JSON.stringify([c, props.fit ? fitBox(fl, c) : null]);
+  },
+  (k) => { [center.value, box.value] = JSON.parse(k); },
   { immediate: true },
 );
 
-function boxShape(b: [number, number, number, number]): GeoPermissibleObjects {
+function boxShape(b: [number, number, number, number], c: number): GeoPermissibleObjects {
   const [x0, y0, x1, y1] = b;
   const pts: [number, number][] = [];
-  for (let x = x0; x <= x1; x += Math.max(1, (x1 - x0) / 8)) pts.push([x, y0], [x, y1]);
-  for (let y = y0; y <= y1; y += Math.max(1, (y1 - y0) / 6)) pts.push([x0, y], [x1, y]);
+  for (let x = x0; x <= x1; x += Math.max(1, (x1 - x0) / 8)) pts.push([x + c, y0], [x + c, y1]);
+  for (let y = y0; y <= y1; y += Math.max(1, (y1 - y0) / 6)) pts.push([x0 + c, y], [x1 + c, y]);
   return { type: 'MultiPoint', coordinates: pts };
 }
 
@@ -82,7 +89,7 @@ function resetView() {
 }
 // A new fit target (Fit/World toggle, hop extent moved) starts from its own
 // framing again.
-watch(box, resetView);
+watch([box, center], resetView);
 
 function onWheel(ev: WheelEvent) {
   ev.preventDefault();
@@ -136,8 +143,8 @@ function onDblClick(ev: MouseEvent) {
 const projection = computed<GeoProjection | null>(() => {
   const { w, h } = size.value;
   if (w < 50 || h < 50) return null;
-  const p = geoNaturalEarth1();
-  if (box.value) p.fitExtent([[28, 28], [w - 28, h - 28]], boxShape(box.value));
+  const p = geoNaturalEarth1().rotate([-center.value, 0]);
+  if (box.value) p.fitExtent([[28, 28], [w - 28, h - 28]], boxShape(box.value, center.value));
   else p.fitExtent([[8, 8], [w - 8, h - 8]], { type: 'Sphere' });
   const { k, x, y } = view.value;
   if (k !== 1 || x !== 0 || y !== 0) {
@@ -167,7 +174,7 @@ const geoms = computed(() => {
   const p = projection.value;
   const m = new Map<string, FlowGeom>();
   if (!p) return m;
-  for (const vf of props.flows) m.set(vf.key, buildFlowGeom(vf.flow.hops ?? [], p, size.value.w));
+  for (const vf of props.flows) m.set(vf.key, buildFlowGeom(vf.flow.hops ?? [], p, size.value.w, center.value));
   return m;
 });
 
@@ -400,8 +407,8 @@ onUnmounted(() => {
              class="token" :class="{ active: activeSet.has(vf.key), idle: vf.rate < 1 }"
              :style="{ '--c': vf.color }"
              @mouseenter="enterFlow(vf, $event)" @mouseleave="leaveFlow" @click.stop="emit('select', vf.key)">
-          <GroupIcon v-if="vf.flow.group" :groupKey="vf.flow.group" :size="16" />
-          <span v-else class="nogroup"></span>
+          <GroupIcon v-if="vf.flow.group && !vf.flow.direct" :groupKey="vf.flow.group" :size="16" />
+          <span v-else class="nogroup" :class="{ letter: vf.flow.direct }">{{ vf.flow.direct ? vf.label.charAt(0) : '' }}</span>
         </div>
       </template>
     </div>
@@ -537,6 +544,12 @@ svg { display: block; position: absolute; inset: 0; }
 .token.idle { opacity: 0.6; }
 .has-active .token:not(.active) { opacity: 0.12; }
 .nogroup { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+/* A direct (em-wall off) flow: the app's initial on its colour. */
+.nogroup.letter {
+  width: 16px; height: 16px; border-radius: 4px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 700; color: #111; text-transform: uppercase;
+}
 
 .tip {
   position: absolute;

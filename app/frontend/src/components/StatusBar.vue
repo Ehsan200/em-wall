@@ -76,7 +76,9 @@ function maskIP(ip?: string): string {
 <template>
   <div class="status-bar">
     <template v-if="status">
-      <div><span class="label">Daemon</span> <span class="tag tag-allow">connected</span></div>
+      <div><span class="label">Daemon</span> <span class="tag tag-allow">connected</span>
+        <span v-if="status.power === 'off'" class="tag tag-block" title="em-wall is switched off">off</span>
+        <span v-else-if="status.power === 'blocks-only'" class="tag tag-warn" title="Block rules only — proxies bypassed">blocks only</span></div>
       <div><span class="label">Listen</span> {{ status.listenAddr }}</div>
       <div><span class="label">Upstream</span> {{ status.upstreamDns }}</div>
       <div><span class="label">DoH/DoT block</span>

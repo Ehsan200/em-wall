@@ -1,0 +1,365 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"hash/fnv"
+	"net/netip"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ehsan/em-wall/core/geo"
+	"github.com/ehsan/em-wall/core/ipc"
+)
+
+// While em-wall is switched off (pause.go) nothing goes through it, so the
+// map's usual source — the splices in liveConns — is empty. The map then
+// shows the machine's direct connections instead, read from the system's
+// per-connection table: `nettop` gives every socket with its process and
+// cumulative byte counters, so two polls in a row give rates. There are no
+// hostnames (no DNS goes through em-wall), so a flow is an app and a place:
+// You → the remote address, labelled by its network owner (ASN org).
+
+const (
+	directSampleTimeout = 3 * time.Second
+	directHostsCap      = mapHostsCap
+)
+
+// directConn is one socket from the system table.
+type directConn struct {
+	key     string // proto + local + remote: identity across samples
+	proc    string // nettop's (truncated) process name
+	pid     int
+	iface   string // the interface the socket leaves by ("en0", "utun5")
+	remote  netip.Addr
+	in, out int64 // cumulative bytes
+}
+
+// directSampler runs nettop and turns successive samples into rates.
+type directSampler struct {
+	run   func(ctx context.Context) ([]byte, error)            // nettop; tests replace it
+	names func(ctx context.Context, pids []int) map[int]string // pid → app; tests replace it
+
+	mu     sync.Mutex
+	prev   map[string][2]int64 // key → in, out at prevAt
+	prevAt time.Time
+	apps   map[int]string // pid → app name, pruned to live pids
+}
+
+func newDirectSampler() *directSampler {
+	return &directSampler{run: runNettop, names: appNamesForPids, apps: map[int]string{}}
+}
+
+func runNettop(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, directSampleTimeout)
+	defer cancel()
+	return exec.CommandContext(ctx, "/usr/bin/nettop", "-L", "1", "-n", "-x",
+		"-J", "interface,bytes_in,bytes_out", "-t", "external").Output()
+}
+
+// appBundleRe takes the outermost .app in an executable path, so a helper
+// deep inside "Google Chrome.app/…/Google Chrome Helper.app" counts as
+// Google Chrome.
+var appBundleRe = regexp.MustCompile(`/([^/]+)\.app/`)
+
+// appNamesForPids resolves pids to app names with one ps call.
+func appNamesForPids(ctx context.Context, pids []int) map[int]string {
+	out := map[int]string{}
+	if len(pids) == 0 {
+		return out
+	}
+	list := make([]string, len(pids))
+	for i, p := range pids {
+		list[i] = strconv.Itoa(p)
+	}
+	ctx, cancel := context.WithTimeout(ctx, directSampleTimeout)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, "/bin/ps", "-o", "pid=,comm=", "-p", strings.Join(list, ",")).Output()
+	if err != nil && len(b) == 0 {
+		return out
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		pid, err := strconv.Atoi(f[0])
+		if err != nil {
+			continue
+		}
+		out[pid] = appName(strings.Join(f[1:], " "))
+	}
+	return out
+}
+
+// appName turns an executable path into what a person calls the app.
+func appName(path string) string {
+	if m := appBundleRe.FindStringSubmatch(path); m != nil {
+		return m[1]
+	}
+	return filepath.Base(path)
+}
+
+// parseNettop reads `nettop -L 1 -x -J interface,bytes_in,bytes_out` CSV:
+// a header naming the columns, then a process line "name.pid,…" followed by
+// its sockets "tcp4 10.0.0.2:5000<->1.2.3.4:443,en0,in,out,". Columns are
+// found by the header, so a missing one (an older -J list) reads as empty.
+// Sockets whose remote end is not a public address (LAN, loopback,
+// multicast, wildcard, FakeIP) are left out.
+func parseNettop(b []byte) []directConn {
+	var out []directConn
+	col := map[string]int{}
+	proc, pid := "", 0
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	for sc.Scan() {
+		f := strings.Split(strings.TrimSpace(sc.Text()), ",")
+		if len(f) < 2 {
+			continue
+		}
+		if f[0] == "" { // header
+			for i, name := range f {
+				if name != "" {
+					col[name] = i
+				}
+			}
+			continue
+		}
+		field := func(name string) string {
+			if i, ok := col[name]; ok && i < len(f) {
+				return f[i]
+			}
+			return ""
+		}
+		name := f[0]
+		sp := strings.IndexByte(name, ' ')
+		proto := ""
+		if sp > 0 {
+			proto = name[:sp]
+		}
+		switch proto {
+		case "tcp4", "tcp6", "udp4", "udp6":
+		default:
+			// Process line: the pid follows the last dot.
+			proc, pid = "", 0
+			if dot := strings.LastIndexByte(name, '.'); dot > 0 {
+				if p, err := strconv.Atoi(name[dot+1:]); err == nil {
+					proc, pid = name[:dot], p
+				}
+			}
+			continue
+		}
+		if pid == 0 {
+			continue
+		}
+		in, err1 := strconv.ParseInt(field("bytes_in"), 10, 64)
+		outB, err2 := strconv.ParseInt(field("bytes_out"), 10, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		ends := strings.SplitN(name[sp+1:], "<->", 2)
+		if len(ends) != 2 {
+			continue
+		}
+		remote, ok := nettopAddr(ends[1], proto[3] == '6')
+		if !ok || !publicRemote(remote) {
+			continue
+		}
+		out = append(out, directConn{key: name, proc: proc, pid: pid, iface: field("interface"),
+			remote: remote, in: in, out: outB})
+	}
+	return out
+}
+
+// nettopAddr parses one endpoint: "1.2.3.4:443" for v4, "2001:db8::1.443"
+// (port after the last dot, optional %zone) for v6.
+func nettopAddr(s string, v6 bool) (netip.Addr, bool) {
+	sep := ":"
+	if v6 {
+		sep = "."
+	}
+	i := strings.LastIndex(s, sep)
+	if i <= 0 {
+		return netip.Addr{}, false
+	}
+	host := s[:i]
+	if z := strings.IndexByte(host, '%'); z >= 0 {
+		host = host[:z]
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return a.Unmap(), true
+}
+
+func publicRemote(a netip.Addr) bool {
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !fakeIPPrefix.Contains(a) &&
+		!cgnatPrefix.Contains(a)
+}
+
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+// ownProcess: em-wall's own sockets (daemon, xray probes) aren't the
+// user's traffic.
+func ownProcess(app string) bool {
+	return app == "em-walld" || strings.HasPrefix(app, "em-wall-xray") || app == "em-wall"
+}
+
+// directFlow is one socket with its app and current rate.
+type directFlow struct {
+	iface           string
+	app             string
+	remote          netip.Addr
+	in, out         int64
+	rateIn, rateOut float64
+}
+
+func (s *directSampler) sample(ctx context.Context, now time.Time) []directFlow {
+	raw, err := s.run(ctx)
+	if err != nil && len(raw) == 0 {
+		return nil
+	}
+	conns := parseNettop(raw)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	live := map[int]bool{}
+	var missing []int
+	for _, c := range conns {
+		if !live[c.pid] {
+			live[c.pid] = true
+			if _, ok := s.apps[c.pid]; !ok {
+				missing = append(missing, c.pid)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		for pid, name := range s.names(ctx, missing) {
+			s.apps[pid] = name
+		}
+	}
+	for pid := range s.apps {
+		if !live[pid] {
+			delete(s.apps, pid)
+		}
+	}
+
+	elapsed := now.Sub(s.prevAt).Seconds()
+	next := make(map[string][2]int64, len(conns))
+	out := make([]directFlow, 0, len(conns))
+	for _, c := range conns {
+		app := s.apps[c.pid]
+		if app == "" {
+			app = c.proc
+			s.apps[c.pid] = app // ps had no answer; don't ask every poll
+		}
+		if ownProcess(app) {
+			continue
+		}
+		f := directFlow{app: app, iface: c.iface, remote: c.remote, in: c.in, out: c.out}
+		if p, ok := s.prev[c.key]; ok && elapsed > 0 && elapsed < 30 {
+			if d := c.in - p[0]; d > 0 {
+				f.rateIn = float64(d) / elapsed
+			}
+			if d := c.out - p[1]; d > 0 {
+				f.rateOut = float64(d) / elapsed
+			}
+		}
+		next[c.key] = [2]int64{c.in, c.out}
+		out = append(out, f)
+	}
+	s.prev, s.prevAt = next, now
+	return out
+}
+
+// directPalette colours apps; picked by name hash so a colour is stable
+// across polls and launches.
+var directPalette = []string{
+	"#6ea8ff", "#5fd07a", "#ffc857", "#ff8f6b", "#b48cff",
+	"#4fd1c5", "#f48fb1", "#a3e635", "#fbbf24", "#93c5fd",
+}
+
+func appColor(app string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(app))
+	return directPalette[h.Sum32()%uint32(len(directPalette))]
+}
+
+// buildDirectFlows groups direct sockets by app and destination place.
+func buildDirectFlows(conns []directFlow, you ipc.MapHopDTO, loc geo.Locator) []ipc.MapFlowDTO {
+	type bucket struct {
+		dto      ipc.MapFlowDTO
+		hosts    map[string]int64
+		dest     netip.Addr
+		destLoc  geo.Location
+		destBest int64
+	}
+	buckets := map[string]*bucket{}
+	for _, c := range conns {
+		l, _ := loc.Locate(c.remote)
+		key := c.app + "\x00" + l.Country + "\x00" + l.City
+		if l.Precision == "" {
+			key += "\x00" + c.remote.String() // unplaced: one flow per address
+		}
+		b := buckets[key]
+		if b == nil {
+			b = &bucket{
+				dto: ipc.MapFlowDTO{
+					Group: "app:" + c.app, GroupName: c.app, GroupColor: appColor(c.app),
+					Iface: "direct", Direct: true,
+				},
+				hosts: map[string]int64{},
+			}
+			buckets[key] = b
+		}
+		b.dto.Conns++
+		b.dto.RateDown += c.rateIn
+		b.dto.RateUp += c.rateOut
+		b.dto.BytesDown += c.in
+		b.dto.BytesUp += c.out
+		bytes := c.in + c.out
+		label := c.remote.String()
+		if l.Org != "" {
+			label = l.Org + " · " + label
+		}
+		b.hosts[label] += bytes + 1 // +1: an idle socket still lists
+		if !b.dest.IsValid() || bytes > b.destBest {
+			b.dest, b.destLoc, b.destBest = c.remote, l, bytes
+		}
+	}
+	out := make([]ipc.MapFlowDTO, 0, len(buckets))
+	for _, b := range buckets {
+		dest := ipc.MapHopDTO{Role: ipc.MapHopDest, IP: b.dest.String(), Label: b.dest.String()}
+		if b.destLoc.Precision != "" {
+			fillLocation(&dest, b.destLoc)
+		}
+		if b.destLoc.Org != "" {
+			dest.Label = b.destLoc.Org
+		}
+		b.dto.Hops = []ipc.MapHopDTO{you, dest}
+		b.dto.Hosts = topHosts(b.hosts, directHostsCap)
+		out = append(out, b.dto)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ri, rj := out[i].RateUp+out[i].RateDown, out[j].RateUp+out[j].RateDown
+		if ri != rj {
+			return ri > rj
+		}
+		bi, bj := out[i].BytesUp+out[i].BytesDown, out[j].BytesUp+out[j].BytesDown
+		if bi != bj {
+			return bi > bj
+		}
+		return flowSortKey(out[i]) < flowSortKey(out[j])
+	})
+	if len(out) > mapFlowsCap {
+		out = out[:mapFlowsCap]
+	}
+	return out
+}

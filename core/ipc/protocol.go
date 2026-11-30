@@ -304,6 +304,78 @@ type StatusResult struct {
 	// ExitWarnings names subscriptions rules route through whose exits
 	// changed past what the user accepted (docs/xray-sub-exit.md).
 	ExitWarnings []string `json:"exitWarnings,omitempty"`
+	// Power is the power switch (MethodPowerSet): PowerOn,
+	// PowerBlocksOnly or PowerOff.
+	Power string `json:"power"`
+	// Leaks counts connections the leak detector currently sees bypassing
+	// a route rule (MethodLeaksList).
+	Leaks int `json:"leaks"`
+}
+
+// MethodLeaksList lists connections that go out directly although a route
+// rule means them to be routed (daemon/leaks.go). Read from the system
+// connection table; observation only. Result: LeaksResult.
+const MethodLeaksList = "leaks.list"
+
+// Leak kinds.
+const (
+	// LeakRouteMissing: the address is in an IP/CIDR route rule's range
+	// but the socket doesn't leave by the rule's interface.
+	LeakRouteMissing = "route-missing"
+	// LeakNoIPRule: the address is in the geoip ranges of a group whose
+	// names are routed, and no IP rule covers it — the app didn't ask
+	// em-wall's DNS (hard-coded IPs, its own DNS-over-HTTPS, a cached
+	// answer). Suggest is the range to add as an IP rule.
+	LeakNoIPRule = "no-ip-rule"
+)
+
+type LeakDTO struct {
+	App         string `json:"app"`
+	IP          string `json:"ip"`
+	Iface       string `json:"iface"` // interface the socket leaves by
+	Org         string `json:"org"`
+	Country     string `json:"country"`
+	Kind        string `json:"kind"`
+	GroupKey    string `json:"groupKey"`
+	GroupName   string `json:"groupName"`
+	RuleID      int64  `json:"ruleId"`
+	RulePattern string `json:"rulePattern"`
+	RuleIface   string `json:"ruleIface"` // the rule's interface, as stored
+	Suggest     string `json:"suggest"`   // range to route (an IP rule pattern)
+	Conns       int    `json:"conns"`     // open right now; 0 = seen recently
+	FirstSeen   string `json:"firstSeen"`
+	LastSeen    string `json:"lastSeen"`
+}
+
+type LeaksResult struct {
+	// Active is false while route rules are off (power blocks-only/off):
+	// nothing is meant to be routed, so nothing can leak.
+	Active    bool      `json:"active"`
+	Leaks     []LeakDTO `json:"leaks"`
+	ScannedAt string    `json:"scannedAt"`
+}
+
+// MethodPowerSet is the power switch, without uninstalling: "on",
+// "blocks-only" (block rules apply, route rules don't — proxies bypassed)
+// or "off" (no rules, system DNS put back, encrypted-DNS block lifted).
+// Leaving "on" removes every route em-wall installed and closes open
+// proxied connections. Persisted across daemon restarts.
+// Params: PowerSetParams; result: PowerResult.
+const MethodPowerSet = "power.set"
+
+// Power modes.
+const (
+	PowerOn         = "on"
+	PowerBlocksOnly = "blocks-only"
+	PowerOff        = "off"
+)
+
+type PowerSetParams struct {
+	Mode string `json:"mode"`
+}
+
+type PowerResult struct {
+	Mode string `json:"mode"`
 }
 
 type RuleDTO struct {
@@ -1321,12 +1393,19 @@ type MapFlowDTO struct {
 	RateDown   float64     `json:"rateDown"`
 	BytesUp    int64       `json:"bytesUp"` // since the connections opened
 	BytesDown  int64       `json:"bytesDown"`
+	// Direct: a connection that doesn't go through em-wall, read from the
+	// system connection table while em-wall is switched off. Group is
+	// "app:NAME" (no curated group, no icon) and Hosts are addresses.
+	Direct bool `json:"direct,omitempty"`
 }
 
 type MapPathsResult struct {
-	Flows       []MapFlowDTO `json:"flows"`
-	CityData    bool         `json:"cityData"` // false = country centroids only
-	GeneratedAt string       `json:"generatedAt"`
+	Flows    []MapFlowDTO `json:"flows"`
+	CityData bool         `json:"cityData"` // false = country centroids only
+	// Mode is "direct" while em-wall is switched off: Flows are the
+	// machine's own connections, not proxied ones. "" = proxied.
+	Mode        string `json:"mode,omitempty"`
+	GeneratedAt string `json:"generatedAt"`
 }
 
 // GroupsSyncTagParams names the geosite-sourced custom group to top up.

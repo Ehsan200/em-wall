@@ -180,6 +180,28 @@ func (l *liveConns) markStale(names map[string]bool) int {
 	return n
 }
 
+// closeAll closes every tracked connection (both sides) and returns the
+// count. Used when em-wall is paused: an open stream must not keep riding
+// the proxy after the user switched it off.
+func (l *liveConns) closeAll() int {
+	if l == nil {
+		return 0
+	}
+	var victims []*trackedConn
+	l.mu.Lock()
+	for t := range l.conns {
+		if t.closed.CompareAndSwap(false, true) {
+			victims = append(victims, t)
+		}
+	}
+	l.mu.Unlock()
+	for _, t := range victims {
+		_ = t.client.Close()
+		_ = t.Conn.Close()
+	}
+	return len(victims)
+}
+
 // sweep closes the stale connections that have stalled; returns the count.
 func (l *liveConns) sweep(now time.Time) int {
 	if l == nil || l.stale.Load() == 0 {

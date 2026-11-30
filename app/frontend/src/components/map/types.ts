@@ -36,6 +36,9 @@ export interface MapFlow {
   rateDown: number;
   bytesUp: number;
   bytesDown: number;
+  // A connection that bypasses em-wall (shown while it is switched off):
+  // group is "app:NAME", there is no group icon and hosts are addresses.
+  direct?: boolean;
 }
 
 // A flow as the panel shows it: the DTO plus its identity and display bits.
@@ -51,6 +54,8 @@ export interface MapResult {
   flows: MapFlow[] | null;
   cityData: boolean;
   generatedAt: string;
+  // "direct" while em-wall is off: flows are the machine's own connections.
+  mode?: string;
 }
 
 export const ROLE_LABEL: Record<string, string> = {

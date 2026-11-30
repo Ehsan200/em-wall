@@ -67,7 +67,31 @@ type Engine struct {
 	exp    InterfaceExpander
 	onLoad func(ctx context.Context, raw []rules.Rule)
 	cache  atomic.Pointer[rules.Index]
+	mode   atomic.Int32 // Mode
 }
+
+// Mode is how much of the rule set applies: the daemon's power switch.
+type Mode int32
+
+const (
+	// ModeOn: every rule applies.
+	ModeOn Mode = iota
+	// ModeBlocksOnly: block rules apply; route rules don't, so their
+	// names resolve and connect directly (proxies bypassed).
+	ModeBlocksOnly
+	// ModeOff: no rule applies; em-wall is switched off without being
+	// uninstalled.
+	ModeOff
+)
+
+// SetMode sets how much of the rule set applies. In ModeOff Decide and
+// DecideIP return a no-rule allow, so the DNS layer forwards every query
+// untouched; in ModeBlocksOnly a route rule's match becomes that allow.
+// Either way nothing installs a route.
+func (e *Engine) SetMode(m Mode) { e.mode.Store(int32(m)) }
+
+// Mode reports the current mode.
+func (e *Engine) Mode() Mode { return Mode(e.mode.Load()) }
 
 func New(src RuleSource) *Engine {
 	e := &Engine{src: src}
@@ -117,8 +141,12 @@ func (e *Engine) Reload(ctx context.Context) error {
 }
 
 func (e *Engine) Decide(name string) Decision {
+	mode := e.Mode()
+	if mode == ModeOff {
+		return Decision{Outcome: OutcomeAllow}
+	}
 	r := e.cache.Load().MostSpecific(name)
-	if r == nil {
+	if r == nil || (mode == ModeBlocksOnly && r.Action == rules.ActionRoute) {
 		return Decision{Outcome: OutcomeAllow}
 	}
 	switch r.Action {
@@ -138,8 +166,12 @@ func (e *Engine) Decide(name string) Decision {
 // learn whether that IP should be routed through a proxy. Domain rules are
 // ignored here (see rules.MostSpecificIP).
 func (e *Engine) DecideIP(ip net.IP) Decision {
+	mode := e.Mode()
+	if mode == ModeOff {
+		return Decision{Outcome: OutcomeAllow}
+	}
 	r := e.cache.Load().MostSpecificIP(ip)
-	if r == nil {
+	if r == nil || (mode == ModeBlocksOnly && r.Action == rules.ActionRoute) {
 		return Decision{Outcome: OutcomeAllow}
 	}
 	switch r.Action {

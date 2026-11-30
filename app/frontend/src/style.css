@@ -83,6 +83,7 @@ th {
 .tag-allow { background: rgba(95, 208, 122, 0.15); color: var(--success); }
 .tag-route { background: rgba(110, 168, 255, 0.15); color: var(--accent); }
 .tag-off   { background: rgba(141, 141, 160, 0.15); color: var(--text-dim); }
+.tag-warn  { background: rgba(255, 200, 87, 0.15); color: var(--warn); }
 
 .muted { color: var(--text-dim); }
 .row   { display: flex; gap: 8px; align-items: center; }
@@ -201,6 +202,7 @@ th {
   line-height: 16px;
   text-align: center;
 }
+.nav-badge.warn { background: var(--warn); color: #111; }
 .content {
   flex: 1;
   min-width: 0;
@@ -280,6 +282,64 @@ th {
 }
 .compat-banner code { color: var(--text); }
 .compat-banner button.primary { flex: none; white-space: nowrap; }
+
+.paused-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 10px 16px 0;
+  padding: 12px 16px;
+  background: rgba(255, 111, 111, 0.10);
+  border: 1px solid rgba(255, 111, 111, 0.4);
+  border-radius: 8px;
+  color: var(--danger);
+}
+.paused-banner .paused-error { font-size: 12px; }
+.paused-banner.blocks {
+  background: rgba(255, 200, 87, 0.10);
+  border-color: rgba(255, 200, 87, 0.4);
+  color: var(--warn);
+}
+/* Power switch at the top of the sidebar: On / Blocks / Off. */
+.sidebar .power {
+  margin: 0 0 10px;
+  padding: 7px 8px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.sidebar .power .power-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-weight: 600;
+  font-size: 12px;
+}
+.sidebar .power .power-seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bg);
+}
+.sidebar .power .power-seg button {
+  flex: 1;
+  padding: 3px 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+.sidebar .power .power-seg button:hover:not(:disabled) { color: var(--text); }
+.sidebar .power .power-seg button:disabled { cursor: default; }
+.sidebar .power .power-seg button.active { color: #111; font-weight: 600; }
+.sidebar .power.on .power-seg button.active { background: var(--success); }
+.sidebar .power.blocks-only .power-seg button.active { background: var(--warn); }
+.sidebar .power.off .power-seg button.active { background: var(--danger); }
 
 .update-banner {
   display: flex;

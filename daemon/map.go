@@ -255,14 +255,7 @@ func destAddr(name string, f connFlow, env mapEnv) (netip.Addr, bool) {
 // destination: you, the pool node (masters), the server, the exit.
 func upstreamHops(name string, carriers []mapPoolNode, env mapEnv, loc geo.Locator) []ipc.MapHopDTO {
 	hops := make([]ipc.MapHopDTO, 0, 4)
-
-	you := ipc.MapHopDTO{Role: ipc.MapHopYou, Label: "You"}
-	if ip := env.publicIP(); ip != "" {
-		if a, err := netip.ParseAddr(ip); err == nil {
-			placeHop(&you, a, loc)
-		}
-	}
-	hops = append(hops, you)
+	hops = append(hops, youHop(env, loc))
 
 	if len(carriers) > 0 {
 		n := carriers[0]
@@ -305,6 +298,18 @@ func upstreamHops(name string, carriers []mapPoolNode, env mapEnv, loc geo.Locat
 		}
 	}
 	return hops
+}
+
+// youHop is the first hop of every path: this machine, placed at its
+// public IP.
+func youHop(env mapEnv, loc geo.Locator) ipc.MapHopDTO {
+	you := ipc.MapHopDTO{Role: ipc.MapHopYou, Label: "You"}
+	if ip := env.publicIP(); ip != "" {
+		if a, err := netip.ParseAddr(ip); err == nil {
+			placeHop(&you, a, loc)
+		}
+	}
+	return you
 }
 
 // placeHop sets a hop's IP and, when the Locator knows it, where it is.

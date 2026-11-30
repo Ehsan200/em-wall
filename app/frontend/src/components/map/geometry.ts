@@ -32,7 +32,32 @@ export interface FlowGeom {
 
 const MIN_DIST = 1e-4; // radians; hops closer than ~600 m draw no arc
 
-export function buildFlowGeom(hops: MapHop[], proj: GeoProjection, width: number): FlowGeom {
+// wrapLon folds a longitude into [-180, 180).
+export function wrapLon(x: number): number {
+  return ((((x + 180) % 360) + 360) % 360) - 180;
+}
+
+// seamCenter picks the longitude to put at the middle of the map: the one
+// that puts the map's left/right edge (the seam) in the widest stretch of
+// longitude no hop sits in. Then no path has to cross the edge, wherever
+// the user is. Rounded to 15° so a small change in the flow set doesn't
+// spin the map on every poll. 0 with no placed hops.
+export function seamCenter(flows: MapFlow[]): number {
+  const set = new Set<number>();
+  for (const f of flows) for (const h of f.hops ?? []) if (placed(h)) set.add(Math.round(wrapLon(h.lon)));
+  const lons = [...set].sort((a, b) => a - b);
+  if (!lons.length) return 0;
+  if (lons.length === 1) return Math.round(lons[0] / 15) * 15;
+  let bestGap = -1, seam = 180;
+  for (let i = 0; i < lons.length; i++) {
+    const a = lons[i];
+    const b = i + 1 < lons.length ? lons[i + 1] : lons[0] + 360;
+    if (b - a > bestGap) { bestGap = b - a; seam = a + (b - a) / 2; }
+  }
+  return wrapLon(Math.round(wrapLon(seam + 180) / 15) * 15);
+}
+
+export function buildFlowGeom(hops: MapHop[], proj: GeoProjection, width: number, center = 0): FlowGeom {
   const path = geoPath(proj);
   const segments: Segment[] = [];
   const arrows: Arrow[] = [];
@@ -48,17 +73,18 @@ export function buildFlowGeom(hops: MapHop[], proj: GeoProjection, width: number
       const b: [number, number] = [h.lon, h.lat];
       const dist = geoDistance(a, b);
       if (dist > MIN_DIST) {
-        const d = path({ type: 'LineString', coordinates: [a, b] }) || '';
         const dashed = prev.h.uncertain || h.uncertain || i - prev.i > 1;
-        segments.push({ d, dashed });
-
-        const interp = geoInterpolate(a, b);
         const n = Math.max(2, Math.min(64, Math.ceil(dist * 40)));
+        const geo = geoSamples(a, b, n, center);
         const segPts: [number, number][] = [];
-        for (let k = 0; k <= n; k++) {
-          const p = proj(interp(k / n));
+        for (const g of geo.pts) {
+          const p = proj(g);
           if (p) segPts.push([p[0], p[1]]);
         }
+        const d = geo.flat
+          ? segPts.map((q, k) => `${k ? 'L' : 'M'}${q[0].toFixed(1)},${q[1].toFixed(1)}`).join('')
+          : path({ type: 'LineString', coordinates: [a, b] }) || '';
+        segments.push({ d, dashed });
         for (let k = 0; k < segPts.length; k++) {
           const [x, y] = segPts[k];
           if (xs.length) {
@@ -83,6 +109,48 @@ export function buildFlowGeom(hops: MapHop[], proj: GeoProjection, width: number
 
   const track = total > 0 ? { xy: Float32Array.from(xs), cum: Float32Array.from(cum), len: total } : null;
   return { segments, hitD: segments.map((s) => s.d).join(' '), track, arrows };
+}
+
+// Past this latitude a great circle reads badly on a flat map: Natural
+// Earth draws the pole as the top edge, so a route like Singapore → New
+// York (~178° of longitude apart, over the pole) would run along the map's
+// border and the group icons would travel there.
+const POLAR_LAT = 66;
+
+// Points along hop a → b: the great circle, or — when that climbs past
+// POLAR_LAT or would cross the map's seam (the edge, opposite center) — a
+// flattened arc (longitude lerped on the map's side of the seam, latitude
+// bowed gently poleward) that stays on the map in one piece.
+function geoSamples(a: [number, number], b: [number, number], n: number, center: number): { pts: [number, number][]; flat: boolean } {
+  const interp = geoInterpolate(a, b);
+  const pts: [number, number][] = [];
+  let maxLat = 0;
+  let crosses = false;
+  let prevRel: number | null = null;
+  for (let k = 0; k <= n; k++) {
+    const p = interp(k / n);
+    maxLat = Math.max(maxLat, Math.abs(p[1]));
+    const rel = wrapLon(p[0] - center);
+    if (prevRel !== null && Math.abs(rel - prevRel) > 180) crosses = true;
+    prevRel = rel;
+    pts.push(p);
+  }
+  if (maxLat <= POLAR_LAT && !crosses) return { pts, flat: false };
+
+  // Longitudes relative to the centre: lerping these never crosses the seam.
+  const ra = wrapLon(a[0] - center), rb = wrapLon(b[0] - center);
+  const span = Math.abs(rb - ra);
+  const mid = (a[1] + b[1]) / 2;
+  const dir = mid >= 0 ? 1 : -1;
+  const bow = Math.min(18, span * 0.1);
+  const m = Math.max(n, 48);
+  const flat: [number, number][] = [];
+  for (let k = 0; k <= m; k++) {
+    const t = k / m;
+    const lat = a[1] + (b[1] - a[1]) * t + dir * bow * Math.sin(Math.PI * t);
+    flat.push([wrapLon(center + ra + (rb - ra) * t), Math.max(-POLAR_LAT, Math.min(POLAR_LAT, lat))]);
+  }
+  return { pts: flat, flat: true };
 }
 
 export function pointAt(track: Track, dist: number, out: { x: number; y: number }): void {
@@ -183,12 +251,15 @@ export function buildClusters(flows: { key: string; flow: MapFlow }[], proj: Geo
 // Geographic box of every placed hop, padded to a minimum span and rounded
 // so a small change in the flow set doesn't move the view on every poll.
 // null = show the whole world.
-export function fitBox(flows: MapFlow[]): [number, number, number, number] | null {
+// The box is in the map's frame: longitudes relative to center (see
+// seamCenter), so a box never straddles the seam.
+export function fitBox(flows: MapFlow[], center = 0): [number, number, number, number] | null {
   let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
   for (const f of flows) {
     for (const h of f.hops ?? []) {
       if (!placed(h)) continue;
-      minLon = Math.min(minLon, h.lon); maxLon = Math.max(maxLon, h.lon);
+      const lon = wrapLon(h.lon - center);
+      minLon = Math.min(minLon, lon); maxLon = Math.max(maxLon, lon);
       minLat = Math.min(minLat, h.lat); maxLat = Math.max(maxLat, h.lat);
     }
   }

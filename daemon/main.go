@@ -174,6 +174,14 @@ func main() {
 	if err := engine.Reload(context.Background()); err != nil {
 		log.Fatalf("em-walld: load rules: %v", err)
 	}
+	// Power switch (power.go): a restart keeps the mode. Off means no
+	// routes, no pf block, no DNS hijack; blocks-only means no routes.
+	if v, _ := store.GetSetting(context.Background(), powerSetting, ipc.PowerOn); v != ipc.PowerOn {
+		if m, ok := parsePower(v); ok {
+			engine.SetMode(m)
+			log.Printf("em-walld: power %s — kept from before the restart", v)
+		}
+	}
 
 	// The netstack handler consults the engine to resolve IP/CIDR rules
 	// for connections that arrive without a DNS-time mapping, so the
@@ -254,6 +262,7 @@ func main() {
 		daemonLogPath: *logFile,
 		xrayLogDir:    *xrayLogDir,
 	}
+	deps.leaks = newLeakWatch(deps)
 	registerHandlers(ipcSrv, deps)
 
 	// Install kernel routes for any IP/CIDR route rules already in the
@@ -264,7 +273,7 @@ func main() {
 
 	// Restore pf state from settings. Default-on so fresh installs
 	// block DoH/DoT without the user having to toggle it.
-	if v, _ := store.GetSetting(context.Background(), "block_encrypted_dns", "true"); v == "true" {
+	if v, _ := store.GetSetting(context.Background(), "block_encrypted_dns", "true"); v == "true" && engine.Mode() != decision.ModeOff {
 		if err := pf.Enable(context.Background()); err != nil {
 			log.Printf("em-walld: pf enable failed (continuing): %v", err)
 		}
@@ -276,6 +285,12 @@ func main() {
 	// DNS if nothing works.
 	if *noAutoActivate {
 		log.Printf("em-walld: -no-auto-activate set, leaving system DNS alone")
+	} else if engine.Mode() == decision.ModeOff {
+		// A crash while active can leave 127.0.0.1 in place; paused means
+		// the user's own DNS, so put it back.
+		if active, _ := sysDNS.IsActive(); active {
+			_ = deps.restoreSystemDNSBackup(context.Background())
+		}
 	} else if v, _ := store.GetSetting(context.Background(), "system_dns_active", "true"); v == "true" {
 		if err := deps.activateSystemDNS(context.Background()); err != nil {
 			log.Printf("em-walld: auto-activate failed (continuing): %v", err)
@@ -291,6 +306,7 @@ func main() {
 	deps.bgCtx = ctx
 	go runXrayAccessLog(ctx)
 	go liveConns.run(ctx)
+	go deps.leaks.run(ctx)
 	logSinkDone := make(chan struct{})
 	go func() { defer close(logSinkDone); logSink.run(ctx) }()
 	go sug.run(ctx)
@@ -581,6 +597,9 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-t.C:
+				if deps.paused() {
+					continue // switched off: nothing to activate or keep pointed
+				}
 				if pref, _ := store.GetSetting(ctx, "system_dns_active", "true"); pref == "true" {
 					if active, _ := deps.sysDNS.IsActive(); !active {
 						if err := deps.activateSystemDNS(ctx); err != nil {
@@ -648,7 +667,7 @@ func main() {
 				if ctx.Err() != nil {
 					return
 				}
-				if pref, _ := store.GetSetting(ctx, "system_dns_active", "true"); pref != "true" {
+				if pref, _ := store.GetSetting(ctx, "system_dns_active", "true"); pref != "true" || deps.paused() {
 					return
 				}
 				if active, _ := deps.sysDNS.IsActive(); !active {
@@ -667,7 +686,7 @@ func main() {
 			netReset.networkEvent() // resets proxy health only if the route really moved
 			scheduleSettleRepick()
 
-			if pref, _ := store.GetSetting(ctx, "system_dns_active", "true"); pref != "true" {
+			if pref, _ := store.GetSetting(ctx, "system_dns_active", "true"); pref != "true" || deps.paused() {
 				return // hijack off — nothing to keep pointed anywhere
 			}
 			if active, _ := deps.sysDNS.IsActive(); !active {
@@ -736,6 +755,7 @@ type handlerDeps struct {
 	xrayStore  *xray.Store
 	xraySup    *xraySupervisor
 	subExits   *subExitProber // nil-safe: no exit checks
+	leaks      *leakWatch     // nil-safe: no leak detection
 	subFetch   *subFetcher
 	engine     *decision.Engine
 	router     *routing.Manager

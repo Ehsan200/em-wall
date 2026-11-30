@@ -131,6 +131,18 @@ func (a *App) Status() (ipc.StatusResult, error) {
 	return out, err
 }
 
+// Leaks lists connections that bypass a route rule (daemon/leaks.go).
+func (a *App) Leaks() (ipc.LeaksResult, error) {
+	var out ipc.LeaksResult
+	err := a.call(ipc.MethodLeaksList, nil, &out)
+	return out, err
+}
+
+// SetPower sets the power switch: "on", "blocks-only" or "off".
+func (a *App) SetPower(mode string) error {
+	return a.call(ipc.MethodPowerSet, ipc.PowerSetParams{Mode: mode}, nil)
+}
+
 func (a *App) ListRules() ([]ipc.RuleDTO, error) {
 	var out []ipc.RuleDTO
 	err := a.call(ipc.MethodRulesList, nil, &out)

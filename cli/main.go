@@ -35,8 +35,12 @@ Usage:
 
 Commands:
   status                    daemon health, version, upstream, rule count
+  on                        every rule applies (the normal mode)
+  blocks                    block rules only: proxies bypassed, traffic direct
+  off                       switch em-wall off (no rules, routes or DNS hijack)
   health                    connection health: failures, setup time, upstreams
   health pools [master]     per-node timeline of each master's subscription pool
+  leaks                     connections that bypass a route rule
   rules list                list stored rules
   rules add <pattern>       add a rule
   rules rm <id>...          delete rules
@@ -98,6 +102,14 @@ func run(args []string, out, errOut io.Writer) int {
 		return a.cmdStatus(rest[1:])
 	case "health":
 		return a.cmdHealth(rest[1:])
+	case "leaks", "leak":
+		return a.cmdLeaks(rest[1:])
+	case "on", "resume":
+		return a.cmdPower(rest[0], rest[1:], ipc.PowerOn)
+	case "blocks", "blocks-only":
+		return a.cmdPower(rest[0], rest[1:], ipc.PowerBlocksOnly)
+	case "off", "pause":
+		return a.cmdPower(rest[0], rest[1:], ipc.PowerOff)
 	case "rules", "rule":
 		return a.cmdRules(rest[1:])
 	case "group", "groups":

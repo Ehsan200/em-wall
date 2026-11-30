@@ -17,7 +17,7 @@ import InstallPanel from './components/InstallPanel.vue';
 import AppTour from './components/AppTour.vue';
 import TourMenu from './components/TourMenu.vue';
 import { autoRun, markSeen, sectionRun, newSteps, type Tab, type TourRun } from './tour';
-import { Status, InstallStatus, IsPackaged, AppVersion, CheckForUpdate, DownloadAndApplyUpdate, CancelUpdate, PublicIP, SuggestList } from '../wailsjs/go/main/App';
+import { Status, SetPower, InstallStatus, IsPackaged, AppVersion, CheckForUpdate, DownloadAndApplyUpdate, CancelUpdate, PublicIP, SuggestList } from '../wailsjs/go/main/App';
 import { BrowserOpenURL, EventsOn, EventsOff } from '../wailsjs/runtime/runtime';
 import type { ipc, installer, main } from '../wailsjs/go/models';
 import { loadDisplayTimezone } from './timezone';
@@ -277,6 +277,34 @@ async function refresh() {
   }
 }
 
+// Power switch, without uninstalling (daemon power.go). "blocks-only":
+// block rules apply, route rules don't (proxies bypassed). "off": no rules,
+// system DNS put back. Leaving "on" removes em-wall's routes and closes
+// proxied connections; "on" brings all of it back.
+type Power = 'on' | 'blocks-only' | 'off';
+const POWER_MODES: { mode: Power; label: string; title: string }[] = [
+  { mode: 'on', label: 'On', title: 'Every rule applies: blocks and proxies' },
+  { mode: 'blocks-only', label: 'Blocks', title: 'Block rules only: proxies are bypassed and that traffic goes out directly. Handy when your proxies are down.' },
+  { mode: 'off', label: 'Off', title: 'em-wall off without uninstalling: no rules, its routes removed, your normal DNS back' },
+];
+const power = computed<Power>(() => (status.value?.power as Power) || 'on');
+const powerBusy = ref(false);
+const powerError = ref('');
+async function setPower(mode: Power) {
+  if (powerBusy.value || mode === power.value) return;
+  powerBusy.value = true;
+  powerError.value = '';
+  try {
+    await SetPower(mode);
+  } catch (e: any) {
+    powerError.value = e?.message || String(e);
+  }
+  await refresh();
+  powerBusy.value = false;
+  // The exit IP changes when routing does.
+  refreshEgress();
+}
+
 async function refreshEgress() {
   let probed = false;
   egressLoading.value = true;
@@ -350,6 +378,30 @@ onUnmounted(() => {
     <button class="primary" @click="goToReinstall">Reinstall daemon</button>
   </div>
 
+  <div v-if="status && (power !== 'on' || powerError)" class="paused-banner"
+       :class="{ blocks: power === 'blocks-only' }" role="status">
+    <div class="col" style="gap: 2px">
+      <template v-if="power === 'off'">
+        <strong>em-wall is off</strong>
+        <span style="font-size: 12px; opacity: 0.9">
+          No rules apply, nothing is routed through proxies and your normal DNS is in use.
+          Everything goes out directly until you turn it back on.
+        </span>
+      </template>
+      <template v-else-if="power === 'blocks-only'">
+        <strong>Blocks only</strong>
+        <span style="font-size: 12px; opacity: 0.9">
+          Block rules still apply, but proxies are bypassed: names your route rules would send
+          through a proxy go out directly.
+        </span>
+      </template>
+      <span v-if="powerError" class="paused-error">{{ powerError }}</span>
+    </div>
+    <button v-if="power !== 'on'" class="primary" :disabled="powerBusy" @click="setPower('on')">
+      <span v-if="powerBusy" class="spinner"></span> Turn fully on
+    </button>
+  </div>
+
   <div v-if="updateInfo && !updateDismissed" class="update-banner">
     <span v-if="!updating">
       Update available: <strong>{{ updateInfo.version }}</strong>
@@ -391,6 +443,17 @@ onUnmounted(() => {
   <template v-else>
     <div class="shell">
       <nav class="sidebar" aria-label="Sections">
+        <div class="power" :class="power" role="radiogroup" aria-label="em-wall power" data-tour="power">
+          <div class="power-head">
+            <span>em-wall</span>
+            <span v-if="powerBusy" class="spinner" aria-label="switching"></span>
+          </div>
+          <div class="power-seg">
+            <button v-for="m in POWER_MODES" :key="m.mode" role="radio" :aria-checked="power === m.mode"
+                    :class="{ active: power === m.mode }" :disabled="powerBusy || !status" :title="m.title"
+                    @click="setPower(m.mode)">{{ m.label }}</button>
+          </div>
+        </div>
         <div v-for="g in NAV" :key="g.title" class="nav-group" :data-tour="'group-' + g.title">
           <div class="nav-title">{{ g.title }}</div>
           <button v-for="i in g.items" :key="i.tab" class="nav-item" :class="{ active: tab === i.tab }"
@@ -401,6 +464,8 @@ onUnmounted(() => {
             </svg>
             <span class="nav-label">{{ i.label }}</span>
             <span v-if="i.tab === 'suggest' && suggestCount > 0" class="nav-badge">{{ suggestCount }}</span>
+            <span v-if="i.tab === 'map' && (status?.leaks ?? 0) > 0" class="nav-badge warn"
+                  title="Connections bypassing your route rules — see the Map">{{ status?.leaks }}</span>
           </button>
         </div>
         <button class="nav-item nav-foot" :class="{ active: tourMenuOpen }" title="Guided tours of the app"

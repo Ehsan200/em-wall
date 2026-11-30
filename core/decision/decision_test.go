@@ -135,3 +135,46 @@ func TestReloadExpandsIndirectInterface(t *testing.T) {
 		t.Errorf("unresolved set iface = %q, want the raw ref", got)
 	}
 }
+
+func TestEngine_Modes(t *testing.T) {
+	src := staticSource{list: []rules.Rule{
+		{ID: 1, Pattern: "*.y.com", Action: rules.ActionBlock, Enabled: true},
+		{ID: 2, Pattern: "*.work.com", Action: rules.ActionRoute, Interface: "proxy:p", Enabled: true},
+		{ID: 3, Pattern: "10.0.0.0/8", Action: rules.ActionRoute, Interface: "proxy:p", Enabled: true},
+		{ID: 4, Pattern: "10.9.9.9", Action: rules.ActionBlock, Enabled: true},
+	}}
+	e := New(src)
+	if err := e.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	plain := Decision{Outcome: OutcomeAllow}
+
+	e.SetMode(ModeBlocksOnly)
+	if got := e.Decide("a.y.com"); got.Outcome != OutcomeBlock {
+		t.Errorf("blocks-only: block rule = %+v, want block", got)
+	}
+	if got := e.Decide("a.work.com"); got != plain {
+		t.Errorf("blocks-only: route rule = %+v, want plain allow", got)
+	}
+	if got := e.DecideIP(net.ParseIP("10.1.1.1")); got != plain {
+		t.Errorf("blocks-only: IP route = %+v, want plain allow", got)
+	}
+	if got := e.DecideIP(net.ParseIP("10.9.9.9")); got.Outcome != OutcomeBlock {
+		t.Errorf("blocks-only: IP block = %+v, want block", got)
+	}
+
+	e.SetMode(ModeOff)
+	for _, n := range []string{"a.y.com", "a.work.com"} {
+		if got := e.Decide(n); got != plain {
+			t.Errorf("off: Decide(%q) = %+v, want plain allow", n, got)
+		}
+	}
+	if got := e.DecideIP(net.ParseIP("10.9.9.9")); got != plain {
+		t.Errorf("off: DecideIP = %+v, want plain allow", got)
+	}
+
+	e.SetMode(ModeOn)
+	if got := e.Decide("a.work.com"); got.Outcome != OutcomeRoute {
+		t.Errorf("on: Decide = %+v, want route", got)
+	}
+}

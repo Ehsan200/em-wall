@@ -1,7 +1,8 @@
 <script lang="ts" setup>
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import { startPoll } from '../poll';
-import { MapPaths } from '../../wailsjs/go/main/App';
+import { MapPaths, Leaks, AddRule } from '../../wailsjs/go/main/App';
+import type { ipc } from '../../wailsjs/go/models';
 import GroupIcon from './GroupIcon.vue';
 import SearchSelect from './SearchSelect.vue';
 import WorldMap from './map/WorldMap.vue';
@@ -45,10 +46,51 @@ async function refresh() {
   loaded.value = true;
 }
 
+// ---- leaks ----
+// Connections that go out directly although a route rule means them to be
+// routed (daemon/leaks.go): an app that skipped em-wall's DNS. Polled
+// slower than the map; the daemon rescans at most every 10s anyway.
+const leaks = ref<ipc.LeakDTO[]>([]);
+const leaksOpen = ref(false);
+const leakBusy = ref('');
+const leakError = ref('');
+// Ranges added from here this session: the old sockets stay direct until
+// the app reconnects, so the finding lingers; don't offer the fix twice.
+const leakAdded = ref(new Set<string>());
+let leakTick = 0;
+async function refreshLeaks(force = false) {
+  if (mock.value) return;
+  if (!force && leakTick++ % 3 !== 0) return;
+  try {
+    const r = await Leaks();
+    leaks.value = r.active ? (r.leaks ?? []) : [];
+  } catch { /* an older daemon without leaks.list */ }
+}
+function leakOwner(l: ipc.LeakDTO): string {
+  return l.groupName || l.org || l.ip;
+}
+async function routeLeak(l: ipc.LeakDTO) {
+  leakBusy.value = l.suggest;
+  leakError.value = '';
+  try {
+    await AddRule(l.suggest, 'route', l.ruleIface, true, false);
+    leakAdded.value = new Set([...leakAdded.value, l.suggest]);
+  } catch (e: any) {
+    const msg = String(e?.message ?? e);
+    leakError.value = msg.startsWith('multi-exit:')
+      ? `${l.ruleIface} leaves from several exit IPs — add the rule ${l.suggest} from the Rules tab to confirm that.`
+      : msg;
+  }
+  leakBusy.value = '';
+}
+
 // ---- filters ----
 // "" in the select means "all"; a flow with no group gets its own value.
 const NO_GROUP = '__none__';
 function groupValue(g: string): string { return g || NO_GROUP; }
+
+// em-wall is switched off: the daemon answers with direct connections.
+const direct = computed(() => result.value?.mode === 'direct');
 
 const groupFilter = ref('');
 const ifaceFilter = ref('');
@@ -149,7 +191,8 @@ onMounted(async () => {
     mockPaths = m.mockPaths;
   }
   await refresh();
-  stopPoll = startPoll(refresh, 2000);
+  refreshLeaks(true);
+  stopPoll = startPoll(() => { refreshLeaks(); return refresh(); }, 2000);
 });
 onUnmounted(() => {
   stopPoll?.();
@@ -163,10 +206,10 @@ onUnmounted(() => {
       <h2>Map</h2>
       <span v-if="mock" class="mock-pill" title="Dev build showing sample data (map/mock.ts)">sample data</span>
       <div class="filters">
-        <SearchSelect v-model="groupFilter" aria-label="Group" @change="ifaceFilter = ''"
-                      :options="[{ value: '', label: 'All groups' }, ...groupOptions.map(([g, name]) => ({ value: g, label: name }))]"
-                      search-placeholder="search groups…" style="min-width: 160px" />
-        <SearchSelect v-model="ifaceFilter" aria-label="Set"
+        <SearchSelect v-model="groupFilter" :aria-label="direct ? 'App' : 'Group'" @change="ifaceFilter = ''"
+                      :options="[{ value: '', label: direct ? 'All apps' : 'All groups' }, ...groupOptions.map(([g, name]) => ({ value: g, label: name }))]"
+                      :search-placeholder="direct ? 'search apps…' : 'search groups…'" style="min-width: 160px" />
+        <SearchSelect v-if="!direct" v-model="ifaceFilter" aria-label="Set"
                       :options="[{ value: '', label: 'All sets' }, ...ifaceOptions]"
                       search-placeholder="search sets…" style="min-width: 160px" />
         <div class="seg-group" role="group" aria-label="View">
@@ -183,6 +226,46 @@ onUnmounted(() => {
     </div>
 
     <div v-if="error" class="error">{{ error }}</div>
+    <div v-if="leaks.length && !direct" class="leaks" data-tour="map-leaks">
+      <button class="leaks-head" :aria-expanded="leaksOpen" @click="leaksOpen = !leaksOpen">
+        <span>⚠ {{ leaks.length }} {{ leaks.length === 1 ? 'connection bypasses' : 'connections bypass' }} your route rules</span>
+        <span class="muted">{{ leaksOpen ? 'hide' : 'show' }}</span>
+      </button>
+      <template v-if="leaksOpen">
+        <p class="muted leaks-why">
+          These apps reached a service you route through a proxy, but went out directly. Usually the app
+          didn't ask em-wall's DNS: it uses fixed IP addresses (Telegram does), its own secure DNS, or an
+          answer it cached earlier. Routing the service's IP range catches them.
+        </p>
+        <div v-if="leakError" class="error">{{ leakError }}</div>
+        <table class="leaks-table">
+          <thead><tr><th>App</th><th>Address</th><th>Should go via</th><th>Went via</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="l in leaks" :key="l.app + l.ip">
+              <td>{{ l.app }} <span v-if="!l.conns" class="muted" title="Not open right now">(earlier)</span></td>
+              <td :title="[l.org, l.country].filter(Boolean).join(' · ')">{{ l.ip }}<span class="muted"> · {{ leakOwner(l) }}</span></td>
+              <td><code>{{ l.ruleIface }}</code> <span class="muted">({{ l.rulePattern }})</span></td>
+              <td><code>{{ l.iface || '?' }}</code></td>
+              <td class="act">
+                <template v-if="l.kind === 'route-missing'">
+                  <span class="muted" title="An IP rule covers this address, but this connection isn't using its route. It may predate the rule; restarting the app usually fixes it.">IP rule exists</span>
+                </template>
+                <span v-else-if="leakAdded.has(l.suggest)" class="muted">Added · new connections use it</span>
+                <button v-else :disabled="leakBusy === l.suggest" @click="routeLeak(l)"
+                        :title="`Add a rule routing ${l.suggest} via ${l.ruleIface}`">
+                  Route {{ l.suggest }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
+    </div>
+    <div v-if="direct" class="banner">
+      Nothing goes through a proxy right now (em-wall is off, or set to Blocks only). These are the
+      connections apps on this Mac make directly, read from the system's connection table, shown by
+      app and by the network they reach. There are no hostnames, because the table only has addresses.
+    </div>
     <div v-if="result && !result.cityData" class="banner">
       Country precision — city data is downloading. Hops sit at their country's centre until it arrives.
     </div>
@@ -192,6 +275,10 @@ onUnmounted(() => {
       <div class="side"><div class="skeleton-stack"><span v-for="i in 5" :key="i" class="skeleton" style="height: 44px"></span></div></div>
     </div>
 
+    <div v-else-if="!allFlows.length && !error && direct" class="empty">
+      <strong>No direct connections right now</strong>
+      <span class="muted">Apps' connections to the internet show up here while proxies are off.</span>
+    </div>
     <div v-else-if="!allFlows.length && !error" class="empty">
       <strong>No proxied connections right now</strong>
       <span class="muted">
@@ -206,9 +293,11 @@ onUnmounted(() => {
                   @hover="(k: string[]) => hover = k" @select="onMapSelect" />
         <div class="legend muted">
           <span><i class="dot r-you"></i>You</span>
-          <span><i class="dot r-pool"></i>Pool node</span>
-          <span><i class="dot r-server"></i>Server</span>
-          <span><i class="dot r-exit"></i>Exit</span>
+          <template v-if="!direct">
+            <span><i class="dot r-pool"></i>Pool node</span>
+            <span><i class="dot r-server"></i>Server</span>
+            <span><i class="dot r-exit"></i>Exit</span>
+          </template>
           <span><i class="dot r-dest"></i>Destination</span>
           <span><i class="dash"></i>Uncertain</span>
           <span><i class="ring"></i>Anycast</span>
@@ -226,8 +315,8 @@ onUnmounted(() => {
              @focus="hover = [vf.key]" @blur="hover = []"
              @click="toggleRow(vf.key)" @keydown.enter.prevent="toggleRow(vf.key)">
           <div class="r1">
-            <GroupIcon v-if="vf.flow.group" :groupKey="vf.flow.group" :size="18" />
-            <span v-else class="nogroup"></span>
+            <GroupIcon v-if="vf.flow.group && !vf.flow.direct" :groupKey="vf.flow.group" :size="18" />
+            <span v-else class="nogroup">{{ vf.flow.direct ? vf.label.charAt(0) : '' }}</span>
             <strong class="name">{{ vf.label }}</strong>
             <span class="rate">{{ fmtRate(vf.rate) }}</span>
           </div>
@@ -352,7 +441,36 @@ onUnmounted(() => {
 .conns { margin-left: auto; flex: none; }
 .r3, .r4 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .r4, .r5 { font-size: 11px; }
-.nogroup { width: 18px; height: 18px; border-radius: 5px; background: var(--c); opacity: 0.6; flex: none; }
+.nogroup {
+  width: 18px; height: 18px; border-radius: 5px; background: var(--c); flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700; color: #111; text-transform: uppercase;
+}
+
+.leaks {
+  margin: 0 0 10px;
+  border: 1px solid rgba(255, 200, 87, 0.4);
+  border-radius: 8px;
+  background: rgba(255, 200, 87, 0.08);
+}
+.leaks-head {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  background: transparent;
+  color: var(--warn);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.leaks-why { margin: 0 12px 8px; font-size: 12px; }
+.leaks .error { margin: 0 12px 8px; }
+.leaks-table { width: calc(100% - 24px); margin: 0 12px 10px; border-collapse: collapse; font-size: 12px; }
+.leaks-table th { text-align: left; font-weight: 600; color: var(--text-dim); padding: 4px 6px; }
+.leaks-table td { padding: 4px 6px; border-top: 1px solid var(--border); vertical-align: middle; }
+.leaks-table td.act { text-align: right; white-space: nowrap; }
 
 .empty {
   flex: 1;

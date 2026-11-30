@@ -95,6 +95,16 @@ const STEPS: TourStep[] = [
     ],
   },
   {
+    chapter: 'Welcome',
+    id: 'power-modes',
+    title: 'On, Blocks, Off',
+    target: '[data-tour="power"]',
+    body: [
+      '<b>On</b> is the normal mode. <b>Blocks</b> keeps your block rules but skips proxies: names your route rules would send through a proxy go out directly. That helps when your proxies are down and you still want blocking. <b>Off</b> turns em-wall off <b>without uninstalling</b>: no rules, the routes em-wall added are removed, and your normal DNS comes back.',
+      'Leaving On closes connections that are going through proxies, so apps reconnect the new way. Your choice is remembered across restarts. From the terminal: <code>em-wall on</code>, <code>em-wall blocks</code>, <code>em-wall off</code>.',
+    ],
+  },
+  {
     id: 'settings-uninstall',
     chapter: 'Welcome',
     title: 'Uninstall: always from Settings first',
@@ -573,6 +583,17 @@ const STEPS: TourStep[] = [
     body: [
       'Live routed connections drawn on a world map: from your Mac, through the pool node and master if there are any, to the city of the destination. Filter by group or set. <b>Fit paths</b> zooms to the active lines and <b>World</b> shows the whole map.',
       'Only routed TCP traffic appears. The list beside the map shows each flow with its speed. Hover or click one to highlight its path.',
+    ],
+  },
+  {
+    chapter: 'Monitor',
+    id: 'map-leaks-direct',
+    title: 'Leaks, and the map with proxies off',
+    tab: 'map',
+    target: t('map-head'),
+    body: [
+      'If an app reaches a service you route through a proxy but goes out <b>directly</b>, a yellow warning appears here and a number shows on <b>Map</b> in the sidebar. This usually means the app skipped em-wall\'s DNS: Telegram uses fixed IP addresses, and some browsers have their own secure DNS. <b>Route</b> adds an IP rule for that service\'s address range with the same proxy as your rule. <code>em-wall leaks</code> lists the same thing.',
+      'When em-wall is <b>Off</b> or set to <b>Blocks</b>, the map shows your apps\' direct connections instead, by app and network. The map also turns itself so no path has to wrap around its edge.',
     ],
   },
   {

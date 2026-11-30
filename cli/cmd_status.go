@@ -33,6 +33,7 @@ func (a *app) cmdStatus(args []string) int {
 	}
 
 	a.table([]string{"FIELD", "VALUE"}, [][]string{
+		{"power", powerLabel(st.Power)},
 		{"version", st.Version},
 		{"uptime", st.Uptime},
 		{"listen", st.ListenAddr},
@@ -49,6 +50,52 @@ func (a *app) cmdStatus(args []string) int {
 	if w := versionSkew(st.Version); w != "" {
 		fmt.Fprintln(a.errOut, w)
 	}
+	return exitOK
+}
+
+func powerLabel(mode string) string {
+	switch mode {
+	case ipc.PowerOff:
+		return "off"
+	case ipc.PowerBlocksOnly:
+		return "blocks only (proxies bypassed)"
+	case "":
+		return "on" // a daemon from before the power switch
+	}
+	return mode
+}
+
+// cmdPower sets the power switch: on, blocks-only or off.
+func (a *app) cmdPower(cmd string, args []string, mode string) int {
+	fs := a.newFlagSet(cmd)
+	fs.Usage = func() {
+		switch mode {
+		case ipc.PowerOff:
+			fmt.Fprint(a.errOut, "Usage: em-wall off\n\nSwitch em-wall off without uninstalling: no rule applies, its routes are\nremoved, proxied connections close and the system DNS is put back.\n")
+		case ipc.PowerBlocksOnly:
+			fmt.Fprint(a.errOut, "Usage: em-wall blocks\n\nBlock rules keep applying; route rules don't, so proxied names go out\ndirectly. Its routes are removed and proxied connections close.\n")
+		default:
+			fmt.Fprint(a.errOut, "Usage: em-wall on\n\nSwitch every rule back on after \"em-wall off\" or \"em-wall blocks\".\n")
+		}
+	}
+	pos, code, done := parseFlags(fs, args)
+	if done {
+		return code
+	}
+	if len(pos) > 0 {
+		return a.usageErr(cmd + " takes no arguments")
+	}
+	var res ipc.PowerResult
+	if err := a.call(ipc.MethodPowerSet, ipc.PowerSetParams{Mode: mode}, &res); err != nil {
+		return a.fail(err)
+	}
+	if a.json {
+		if err := a.emitJSON(res); err != nil {
+			return a.fail(err)
+		}
+		return exitOK
+	}
+	fmt.Fprintf(a.out, "em-wall: %s\n", powerLabel(res.Mode))
 	return exitOK
 }
 

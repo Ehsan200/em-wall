@@ -69,11 +69,12 @@ type mapService struct {
 	entriesAt time.Time
 	names     map[string]string // pool member key → display name
 	namesAt   time.Time
-	publicAt  time.Time // last background public-IP refresh
+	direct    *directSampler // the system connection table, while paused
+	publicAt  time.Time      // last background public-IP refresh
 }
 
 func newMapService(d *handlerDeps) *mapService {
-	m := &mapService{d: d, now: time.Now}
+	m := &mapService{d: d, now: time.Now, direct: newDirectSampler()}
 	m.dialVia = m.dialViaUpstream
 	m.res = newHostResolver(m.lookupHost, d.bgContext)
 	m.dest = newHostResolver(m.lookupDest, d.bgContext)
@@ -92,6 +93,17 @@ func (m *mapService) paths(ctx context.Context, p ipc.MapPathsParams) ipc.MapPat
 	var loc geo.Locator = noLocator{}
 	if m.d.geoDB != nil {
 		loc = m.d.geoDB
+	}
+	if m.d.routesOff() {
+		// Nothing goes through a proxy while em-wall is off or blocks
+		// only; show what the machine connects to directly instead
+		// (map_direct.go).
+		return ipc.MapPathsResult{
+			Flows:       buildDirectFlows(m.direct.sample(ctx, now), youHop(env, loc), loc),
+			CityData:    m.hasCityData(),
+			Mode:        "direct",
+			GeneratedAt: now.UTC().Format(time.RFC3339),
+		}
 	}
 	return ipc.MapPathsResult{
 		Flows:       buildMapFlows(live.flows(now), env, loc, p),

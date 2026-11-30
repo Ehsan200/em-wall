@@ -32,7 +32,7 @@ import (
 // are dropped by the RemoveByRule calls the CRUD handlers already make.
 // Best-effort: a single route failure is logged, not fatal.
 func (d *handlerDeps) reconcileIPRoutes(ctx context.Context) {
-	if d.router == nil {
+	if d.router == nil || d.routesOff() {
 		return
 	}
 	rs, err := d.store.List(ctx)
@@ -141,7 +141,24 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 			RuleCount:         len(list),
 			UpdateAvailable:   d.updates.Latest(),
 			ExitWarnings:      d.subExits.Warnings(ctx),
+			Power:             powerName(d.mode()),
+			Leaks:             d.leaks.count(),
 		}, nil
+	})
+
+	s.Handle(ipc.MethodLeaksList, func(ctx context.Context, _ json.RawMessage) (any, error) {
+		return d.leaks.list(ctx), nil
+	})
+
+	s.Handle(ipc.MethodPowerSet, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p ipc.PowerSetParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if err := d.setPower(ctx, p.Mode); err != nil {
+			return nil, err
+		}
+		return ipc.PowerResult{Mode: powerName(d.mode())}, nil
 	})
 
 	s.Handle(ipc.MethodRulesList, func(ctx context.Context, _ json.RawMessage) (any, error) {
@@ -409,7 +426,7 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 			return nil, err
 		}
 		// Side-effect: keep pf in sync with the toggle.
-		if p.Key == "block_encrypted_dns" {
+		if p.Key == "block_encrypted_dns" && !d.paused() { // resume applies it
 			if err := d.pf.Sync(ctx, p.Value == "true"); err != nil {
 				return nil, fmt.Errorf("pf sync: %w", err)
 			}
@@ -788,6 +805,9 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 	})
 
 	s.Handle(ipc.MethodSystemDNSActivate, func(ctx context.Context, _ json.RawMessage) (any, error) {
+		if d.paused() {
+			return nil, fmt.Errorf("em-wall is switched off — turn it back on first")
+		}
 		if err := d.activateSystemDNS(ctx); err != nil {
 			return nil, err
 		}
