@@ -429,10 +429,17 @@ const DOMAIN_PREVIEW = 200;
 .name { font-size: 13px; }
 .sub { font-size: 11px; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* No built-in group: the tag's initial on a badge shaped like the group icons. */
 .badge {
-  width: 20px; height: 20px; border-radius: 5px; flex-shrink: 0;
+  --c: #6c7a96;
+  width: 20px; height: 20px; border-radius: 22%; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
-  background: var(--border); font-size: 11px; font-weight: 600;
+  font-size: 11px; font-weight: 700; text-transform: uppercase;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0) 55%),
+    linear-gradient(135deg, var(--c), color-mix(in srgb, var(--c) 62%, #000));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16), 0 1px 2px rgba(0, 0, 0, 0.3);
+  color: #fff; text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
 }
 .badge.big { width: 28px; height: 28px; font-size: 14px; }
 .self-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); flex-shrink: 0; }

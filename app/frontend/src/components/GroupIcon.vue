@@ -42,11 +42,16 @@ watch(() => props.groupKey, (k) => load(k));
     :src="dataUrl"
     :width="size || 24"
     :height="size || 24"
-    style="border-radius: 5px; flex-shrink: 0; object-fit: cover; background: var(--panel-2)"
+    style="border-radius: 22%; flex-shrink: 0; object-fit: cover; background: var(--panel-2)"
   />
   <span v-else :style="{ width: (size || 24) + 'px', height: (size || 24) + 'px' }" class="placeholder"></span>
 </template>
 
 <style scoped>
-.placeholder { display: inline-block; background: var(--border); border-radius: 5px; }
+/* While the icon loads: a quiet badge of the same shape, so rows don't jump. */
+.placeholder {
+  display: inline-block; border-radius: 22%;
+  background: linear-gradient(135deg, var(--panel-2), var(--border));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
 </style>

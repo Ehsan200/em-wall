@@ -37,8 +37,12 @@ export interface MapFlow {
   bytesUp: number;
   bytesDown: number;
   // A connection that bypasses em-wall (shown while it is switched off):
-  // group is "app:NAME", there is no group icon and hosts are addresses.
+  // group is the group its sockets were credited to (icon shown), else
+  // "app:NAME" (no icon, the app's initial). Hosts are names where em-wall
+  // answered for the address, else "Org · address".
   direct?: boolean;
+  // For a direct flow credited to a group: the apps behind it.
+  apps?: string[] | null;
 }
 
 // A flow as the panel shows it: the DTO plus its identity and display bits.
@@ -116,4 +120,10 @@ export function hopShortPlace(h: MapHop): string {
 export function groupColor(f: MapFlow): string {
   const c = (f.groupColor || '').trim();
   return c || 'var(--accent)';
+}
+
+// hasGroupIcon: the flow is drawn with its group's icon — every proxied
+// flow with a group, and a direct one credited to a group (not "app:").
+export function hasGroupIcon(f: MapFlow): boolean {
+  return !!f.group && !f.group.startsWith('app:');
 }

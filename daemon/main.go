@@ -219,6 +219,7 @@ func main() {
 		FakeIPStore:  fakeIPStore{store: store},
 		ProxyTun:     proxyTunName,
 		Logs:         logSink,
+		Answers:      dnsAnswers,
 		Logger:       log.Default(),
 	})
 	if err != nil {

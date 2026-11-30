@@ -6,7 +6,7 @@ import type { ipc } from '../../wailsjs/go/models';
 import GroupIcon from './GroupIcon.vue';
 import SearchSelect from './SearchSelect.vue';
 import WorldMap from './map/WorldMap.vue';
-import { flowKey, flowRate, fmtRate, fmtBytes, groupColor, hopShortPlace, placed } from './map/types';
+import { flowKey, flowRate, fmtRate, fmtBytes, groupColor, hasGroupIcon, hopShortPlace, placed } from './map/types';
 import type { MapResult, ViewFlow } from './map/types';
 import type { MockOptions } from './map/mock';
 
@@ -175,6 +175,10 @@ function toggleRow(key: string) {
 function pathSummary(vf: ViewFlow): string {
   return (vf.flow.hops ?? []).map(hopShortPlace).join(' → ');
 }
+function appsText(vf: ViewFlow): string {
+  const as = vf.flow.apps ?? [];
+  return as.length > 2 ? `${as.slice(0, 2).join(', ')} +${as.length - 2}` : as.join(', ');
+}
 function hostsText(vf: ViewFlow): string {
   const hs = vf.flow.hosts ?? [];
   if (!hs.length) return '—';
@@ -206,9 +210,9 @@ onUnmounted(() => {
       <h2>Map</h2>
       <span v-if="mock" class="mock-pill" title="Dev build showing sample data (map/mock.ts)">sample data</span>
       <div class="filters">
-        <SearchSelect v-model="groupFilter" :aria-label="direct ? 'App' : 'Group'" @change="ifaceFilter = ''"
-                      :options="[{ value: '', label: direct ? 'All apps' : 'All groups' }, ...groupOptions.map(([g, name]) => ({ value: g, label: name }))]"
-                      :search-placeholder="direct ? 'search apps…' : 'search groups…'" style="min-width: 160px" />
+        <SearchSelect v-model="groupFilter" :aria-label="direct ? 'Group or app' : 'Group'" @change="ifaceFilter = ''"
+                      :options="[{ value: '', label: direct ? 'All groups & apps' : 'All groups' }, ...groupOptions.map(([g, name]) => ({ value: g, label: name }))]"
+                      :search-placeholder="direct ? 'search groups & apps…' : 'search groups…'" style="min-width: 160px" />
         <SearchSelect v-if="!direct" v-model="ifaceFilter" aria-label="Set"
                       :options="[{ value: '', label: 'All sets' }, ...ifaceOptions]"
                       search-placeholder="search sets…" style="min-width: 160px" />
@@ -315,7 +319,7 @@ onUnmounted(() => {
              @focus="hover = [vf.key]" @blur="hover = []"
              @click="toggleRow(vf.key)" @keydown.enter.prevent="toggleRow(vf.key)">
           <div class="r1">
-            <GroupIcon v-if="vf.flow.group && !vf.flow.direct" :groupKey="vf.flow.group" :size="18" />
+            <GroupIcon v-if="hasGroupIcon(vf.flow)" :groupKey="vf.flow.group" :size="18" />
             <span v-else class="nogroup">{{ vf.flow.direct ? vf.label.charAt(0) : '' }}</span>
             <strong class="name">{{ vf.label }}</strong>
             <span class="rate">{{ fmtRate(vf.rate) }}</span>
@@ -323,6 +327,7 @@ onUnmounted(() => {
           <div class="r2 muted">
             <code>{{ vf.flow.iface }}</code>
             <template v-if="vf.flow.upstream && vf.flow.upstream !== vf.flow.iface"> · {{ vf.flow.upstream }}</template>
+            <span v-if="vf.flow.apps?.length" class="apps" :title="vf.flow.apps.join('\n')"> · {{ appsText(vf) }}</span>
             <span class="conns">{{ vf.flow.conns }} conn</span>
           </div>
           <div class="r3" :title="(vf.flow.hosts ?? []).join('\n')">{{ hostsText(vf) }}</div>
@@ -439,12 +444,20 @@ onUnmounted(() => {
 .r2 { display: flex; gap: 4px; align-items: baseline; font-size: 11px; min-width: 0; }
 .r2 code { font-size: 11px; }
 .conns { margin-left: auto; flex: none; }
+.r2 .apps { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .r3, .r4 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .r4, .r5 { font-size: 11px; }
+/* No group: the app's initial on a badge shaped like the group icons. */
 .nogroup {
-  width: 18px; height: 18px; border-radius: 5px; background: var(--c); flex: none;
+  width: 18px; height: 18px; border-radius: 5px; flex: none;
   display: inline-flex; align-items: center; justify-content: center;
-  font-size: 11px; font-weight: 700; color: #111; text-transform: uppercase;
+  font-size: 11px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0) 55%),
+    linear-gradient(135deg, var(--c), color-mix(in srgb, var(--c) 62%, #000));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.35);
+  color: #fff; text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
+  font-weight: 700; text-transform: uppercase; letter-spacing: -0.02em;
 }
 
 .leaks {

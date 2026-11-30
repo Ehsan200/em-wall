@@ -287,6 +287,9 @@ func (w *leakWatch) buildTargets(ctx context.Context) []leakTarget {
 			}
 			done[g.key] = true
 			for _, tag := range g.tags {
+				if leakSharedNetworkTags[strings.ToUpper(tag)] {
+					continue
+				}
 				t, ok := d.geoDB.Tag(tag)
 				if !ok {
 					continue
@@ -308,6 +311,16 @@ func (w *leakWatch) buildTargets(ctx context.Context) []leakTarget {
 		log.Printf("em-walld: leak watch: %d ranges from route rules", len(out))
 	}
 	return out
+}
+
+// leakSharedNetworkTags are geoip tags whose ranges are a network many
+// unrelated sites sit behind (CDNs, clouds), not one service's servers:
+// geoip:cloudflare is ~900 ranges fronting a large share of the web. A
+// routed Cloudflare group (its own products only) must not turn every
+// direct socket to a Cloudflare-fronted site into a "leak".
+var leakSharedNetworkTags = map[string]bool{
+	"CLOUDFLARE": true, "FASTLY": true, "AKAMAI": true, "AMAZON": true, "AWS": true,
+	"AZURE": true, "CLOUDFRONT": true, "GCP": true,
 }
 
 // prefixFromNet parses a CIDR, refusing ranges too broad to be one

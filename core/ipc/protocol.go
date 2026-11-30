@@ -1394,9 +1394,14 @@ type MapFlowDTO struct {
 	BytesUp    int64       `json:"bytesUp"` // since the connections opened
 	BytesDown  int64       `json:"bytesDown"`
 	// Direct: a connection that doesn't go through em-wall, read from the
-	// system connection table while em-wall is switched off. Group is
-	// "app:NAME" (no curated group, no icon) and Hosts are addresses.
+	// system connection table while em-wall is switched off. Group is the
+	// group the sockets were credited to (by address, by the name em-wall
+	// last answered for it, or by app name), else "app:NAME" with no icon.
+	// Hosts are names where known, else "Org · address".
 	Direct bool `json:"direct,omitempty"`
+	// Apps lists, for a direct flow credited to a group, the apps whose
+	// sockets it holds, busiest first.
+	Apps []string `json:"apps,omitempty"`
 }
 
 type MapPathsResult struct {

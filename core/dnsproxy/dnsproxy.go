@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -118,7 +119,17 @@ type Config struct {
 	// rules as unsupported.
 	ProxyTun string
 	Logs     LogSink
-	Logger   *log.Logger
+	// Answers, when set, is handed the addresses of every answer the
+	// server forwards to a client (allow and real-IP route answers, not
+	// FakeIP ones), so the daemon can name a destination it later sees
+	// only as an address. Must not block.
+	Answers AnswerSink
+	Logger  *log.Logger
+}
+
+// AnswerSink receives name → addresses from forwarded answers.
+type AnswerSink interface {
+	Answer(name string, ips []netip.Addr)
 }
 
 type Server struct {
@@ -314,6 +325,7 @@ func (s *Server) handle(w dns.ResponseWriter, req *dns.Msg) {
 			s.recordProxyMapping(resp, name, effIface, d.RuleID)
 		}
 		_ = w.WriteMsg(resp)
+		s.noteAnswer(name, resp)
 		s.log(name, "route", logIface, d.RuleID, clientIP)
 		return
 
@@ -327,6 +339,7 @@ func (s *Server) handle(w dns.ResponseWriter, req *dns.Msg) {
 			return
 		}
 		_ = w.WriteMsg(resp)
+		s.noteAnswer(name, resp)
 		// Plain allows are not logged per user spec, but a sink may still
 		// want the names no rule matched (the daemon's group suggester).
 		if u, ok := s.cfg.Logs.(interface{ Unmatched(name string) }); ok && d.RuleID == 0 {
@@ -620,6 +633,31 @@ func (s *Server) recordProxyMapping(resp *dns.Msg, hostname, stored string, rule
 			life = s.cfg.RouteTTLMin
 		}
 		s.cfg.Proxies.Record(ip, hostname, names, life, ruleID)
+	}
+}
+
+// noteAnswer hands resp's A/AAAA addresses to the AnswerSink.
+func (s *Server) noteAnswer(name string, resp *dns.Msg) {
+	if s.cfg.Answers == nil || resp == nil {
+		return
+	}
+	var ips []netip.Addr
+	for _, rr := range resp.Answer {
+		var ip net.IP
+		switch v := rr.(type) {
+		case *dns.A:
+			ip = v.A
+		case *dns.AAAA:
+			ip = v.AAAA
+		default:
+			continue
+		}
+		if a, ok := netip.AddrFromSlice(ip); ok {
+			ips = append(ips, a.Unmap())
+		}
+	}
+	if len(ips) > 0 {
+		s.cfg.Answers.Answer(name, ips)
 	}
 }
 

@@ -17,15 +17,17 @@ import (
 
 	"github.com/ehsan/em-wall/core/geo"
 	"github.com/ehsan/em-wall/core/ipc"
+	"github.com/ehsan/em-wall/core/rules"
 )
 
 // While em-wall is switched off (pause.go) nothing goes through it, so the
 // map's usual source — the splices in liveConns — is empty. The map then
 // shows the machine's direct connections instead, read from the system's
 // per-connection table: `nettop` gives every socket with its process and
-// cumulative byte counters, so two polls in a row give rates. There are no
-// hostnames (no DNS goes through em-wall), so a flow is an app and a place:
-// You → the remote address, labelled by its network owner (ASN org).
+// cumulative byte counters, so two polls in a row give rates. Hostnames
+// come only from answers em-wall handed out earlier (dns_answers.go), so a
+// flow is a group — or, failing that, an app — and a place: You → the
+// remote address, labelled by name or by its network owner (ASN org).
 
 const (
 	directSampleTimeout = 3 * time.Second
@@ -292,11 +294,129 @@ func appColor(app string) string {
 	return directPalette[h.Sum32()%uint32(len(directPalette))]
 }
 
-// buildDirectFlows groups direct sockets by app and destination place.
-func buildDirectFlows(conns []directFlow, you ipc.MapHopDTO, loc geo.Locator) []ipc.MapFlowDTO {
+// directGroups credits a direct socket to a group, so one service's
+// sockets fold into one flow drawn with the group's icon instead of a row
+// per app and address. In order:
+//
+//  1. the address itself, against groups' IP patterns (Telegram's DCs);
+//  2. the name dnsAnswers last handed that address out for, against the
+//     groups' name patterns;
+//  3. the app, when its name is the group's ("Spotify", "Telegram").
+//
+// Name patterns are tried in group order (curated first, then custom), the
+// same order the proxied map attributes rules in. The app match is exact,
+// never a prefix: "Google Chrome" isn't the Google group — its traffic is
+// every site.
+type directGroups struct {
+	defs  []mapGroupDef
+	byApp map[string]mapGroup
+	memo  map[string]directMatch // per call: host/IP → group
+}
+
+type directMatch struct {
+	g  mapGroup
+	ok bool
+}
+
+func newDirectGroups(defs []mapGroupDef) *directGroups {
+	g := &directGroups{defs: defs, byApp: map[string]mapGroup{}, memo: map[string]directMatch{}}
+	for i := len(defs) - 1; i >= 0; i-- { // earlier groups win a shared name
+		d := defs[i]
+		for _, n := range groupAppNames(d) {
+			g.byApp[n] = d.mapGroup
+		}
+	}
+	return g
+}
+
+// groupAppNames are the app names a group answers to: its key and each
+// "/"-separated part of its display name, a parenthesised list included
+// ("Claude / Anthropic" → claude, anthropic; "Meta (Facebook / Instagram /
+// WhatsApp)" → meta, facebook, instagram, whatsapp), plus appAliases.
+func groupAppNames(d mapGroupDef) []string {
+	var out []string
+	add := func(s string) {
+		if n := normAppName(s); len(n) >= 3 && n != "all" {
+			out = append(out, n)
+		}
+	}
+	key := d.key
+	if i := strings.IndexByte(key, ':'); i >= 0 {
+		key = key[i+1:] // custom:NAME
+	}
+	add(key)
+	name := strings.NewReplacer("(", "/", ")", "/").Replace(d.name)
+	for _, part := range strings.Split(name, "/") {
+		add(part)
+	}
+	out = append(out, appAliases[d.key]...)
+	return out
+}
+
+// appAliases: apps whose name isn't their service's ("zoom.us").
+var appAliases = map[string][]string{
+	"zoom":       {"zoomus"},
+	"steam":      {"steamhelper", "steamwebhelper"},
+	"cloudflare": {"cloudflarewarp"},
+}
+
+func normAppName(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func (g *directGroups) matchKey(key string) (mapGroup, bool) {
+	if g == nil || key == "" {
+		return mapGroup{}, false
+	}
+	if m, ok := g.memo[key]; ok {
+		return m.g, m.ok
+	}
+	var m directMatch
+	for _, d := range g.defs {
+		for _, p := range d.patterns {
+			if rules.MatchKey(p, key) {
+				m = directMatch{g: d.mapGroup, ok: true}
+				break
+			}
+		}
+		if m.ok {
+			break
+		}
+	}
+	g.memo[key] = m
+	return m.g, m.ok
+}
+
+// group returns the socket's group; host is the name its address was
+// answered for ("" = unknown).
+func (g *directGroups) group(remote netip.Addr, host, app string) (mapGroup, bool) {
+	if g == nil {
+		return mapGroup{}, false
+	}
+	if mg, ok := g.matchKey(remote.String()); ok {
+		return mg, true
+	}
+	if mg, ok := g.matchKey(host); ok {
+		return mg, true
+	}
+	mg, ok := g.byApp[normAppName(app)]
+	return mg, ok
+}
+
+// buildDirectFlows groups direct sockets by group (else app) and
+// destination place. names gives the hostname an address was answered for
+// (nil = none known); groups may be nil.
+func buildDirectFlows(conns []directFlow, you ipc.MapHopDTO, loc geo.Locator, names func(netip.Addr) string, groups *directGroups) []ipc.MapFlowDTO {
 	type bucket struct {
 		dto      ipc.MapFlowDTO
 		hosts    map[string]int64
+		apps     map[string]int64
 		dest     netip.Addr
 		destLoc  geo.Location
 		destBest int64
@@ -304,19 +424,34 @@ func buildDirectFlows(conns []directFlow, you ipc.MapHopDTO, loc geo.Locator) []
 	buckets := map[string]*bucket{}
 	for _, c := range conns {
 		l, _ := loc.Locate(c.remote)
-		key := c.app + "\x00" + l.Country + "\x00" + l.City
+		host := ""
+		if names != nil {
+			host = names(c.remote)
+		}
+		mg, grouped := groups.group(c.remote, host, c.app)
+		var key string
+		if grouped {
+			key = "g\x00" + mg.key
+		} else {
+			key = "a\x00" + c.app
+		}
+		key += "\x00" + l.Country + "\x00" + l.City
 		if l.Precision == "" {
 			key += "\x00" + c.remote.String() // unplaced: one flow per address
 		}
 		b := buckets[key]
 		if b == nil {
-			b = &bucket{
-				dto: ipc.MapFlowDTO{
-					Group: "app:" + c.app, GroupName: c.app, GroupColor: appColor(c.app),
-					Iface: "direct", Direct: true,
-				},
-				hosts: map[string]int64{},
+			dto := ipc.MapFlowDTO{
+				Group: "app:" + c.app, GroupName: c.app, GroupColor: appColor(c.app),
+				Iface: "direct", Direct: true,
 			}
+			if grouped {
+				dto.Group, dto.GroupName, dto.GroupColor = mg.key, mg.name, mg.color
+				if dto.GroupColor == "" {
+					dto.GroupColor = appColor(mg.name)
+				}
+			}
+			b = &bucket{dto: dto, hosts: map[string]int64{}, apps: map[string]int64{}}
 			buckets[key] = b
 		}
 		b.dto.Conns++
@@ -325,11 +460,15 @@ func buildDirectFlows(conns []directFlow, you ipc.MapHopDTO, loc geo.Locator) []
 		b.dto.BytesDown += c.in
 		b.dto.BytesUp += c.out
 		bytes := c.in + c.out
-		label := c.remote.String()
-		if l.Org != "" {
-			label = l.Org + " · " + label
+		label := host
+		if label == "" {
+			label = c.remote.String()
+			if l.Org != "" {
+				label = l.Org + " · " + label
+			}
 		}
 		b.hosts[label] += bytes + 1 // +1: an idle socket still lists
+		b.apps[c.app] += bytes + 1
 		if !b.dest.IsValid() || bytes > b.destBest {
 			b.dest, b.destLoc, b.destBest = c.remote, l, bytes
 		}
@@ -345,6 +484,9 @@ func buildDirectFlows(conns []directFlow, you ipc.MapHopDTO, loc geo.Locator) []
 		}
 		b.dto.Hops = []ipc.MapHopDTO{you, dest}
 		b.dto.Hosts = topHosts(b.hosts, directHostsCap)
+		if !strings.HasPrefix(b.dto.Group, "app:") {
+			b.dto.Apps = topHosts(b.apps, directHostsCap)
+		}
 		out = append(out, b.dto)
 	}
 	sort.Slice(out, func(i, j int) bool {

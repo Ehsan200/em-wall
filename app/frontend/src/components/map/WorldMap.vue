@@ -8,7 +8,7 @@ import GroupIcon from '../GroupIcon.vue';
 import HopCard from './HopCard.vue';
 import { buildFlowGeom, buildClusters, fitBox, pointAt, seamCenter } from './geometry';
 import type { Cluster, FlowGeom, Track } from './geometry';
-import { fmtRate } from './types';
+import { fmtRate, hasGroupIcon } from './types';
 import type { ViewFlow } from './types';
 
 // SVG world map of live flows. The SVG (land, arcs, markers) is re-rendered
@@ -407,7 +407,7 @@ onUnmounted(() => {
              class="token" :class="{ active: activeSet.has(vf.key), idle: vf.rate < 1 }"
              :style="{ '--c': vf.color }"
              @mouseenter="enterFlow(vf, $event)" @mouseleave="leaveFlow" @click.stop="emit('select', vf.key)">
-          <GroupIcon v-if="vf.flow.group && !vf.flow.direct" :groupKey="vf.flow.group" :size="16" />
+          <GroupIcon v-if="hasGroupIcon(vf.flow)" :groupKey="vf.flow.group" :size="16" />
           <span v-else class="nogroup" :class="{ letter: vf.flow.direct }">{{ vf.flow.direct ? vf.label.charAt(0) : '' }}</span>
         </div>
       </template>
@@ -546,9 +546,15 @@ svg { display: block; position: absolute; inset: 0; }
 .nogroup { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
 /* A direct (em-wall off) flow: the app's initial on its colour. */
 .nogroup.letter {
-  width: 16px; height: 16px; border-radius: 4px;
+  width: 16px; height: 16px; border-radius: 4.5px;
   display: inline-flex; align-items: center; justify-content: center;
-  font-size: 10px; font-weight: 700; color: #111; text-transform: uppercase;
+  font-size: 10px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0) 55%),
+    linear-gradient(135deg, var(--c), color-mix(in srgb, var(--c) 62%, #000));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.35);
+  color: #fff; text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
+  font-weight: 700; text-transform: uppercase; letter-spacing: -0.02em;
 }
 
 .tip {

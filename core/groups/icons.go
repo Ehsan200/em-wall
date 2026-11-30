@@ -2,11 +2,17 @@ package groups
 
 import (
 	"embed"
+	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
-// Real brand icons fetched once and bundled with the binary.
+// Real brand icons fetched once from each service's own site (its
+// apple-touch-icon or favicon; Google's favicon service where the site
+// refused) and bundled with the binary, normalised to PNG ≤128px. A group
+// without a file here — or whose fetched icon was dark-on-transparent and
+// vanished on the app's dark background — keeps its drawn badge.
 // `_` after the filename means "include in this directory only".
 //
 //go:embed icons
@@ -42,7 +48,21 @@ func GenericSVG(displayName, color string) string {
 	if strings.TrimSpace(color) == "" {
 		color = "#6c5ce7"
 	}
-	return svgBranded(initialsFor(displayName), color, color, "#ffffff")
+	return svgBranded(initialsFor(displayName), color, shade(color, 0.62), "#ffffff")
+}
+
+// shade darkens a #rrggbb colour by factor f (0..1); anything else is
+// returned as is.
+func shade(hex string, f float64) string {
+	if len(hex) != 7 || hex[0] != '#' {
+		return hex
+	}
+	v, err := strconv.ParseUint(hex[1:], 16, 32)
+	if err != nil {
+		return hex
+	}
+	r, g, b := float64(v>>16&0xff)*f, float64(v>>8&0xff)*f, float64(v&0xff)*f
+	return fmt.Sprintf("#%02x%02x%02x", int(r), int(g), int(b))
 }
 
 // initialsFor returns up to two uppercase letters drawn from the first

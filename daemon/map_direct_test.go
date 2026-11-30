@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,7 +122,7 @@ func TestBuildDirectFlows(t *testing.T) {
 		{app: "Google Chrome", remote: g1, in: 100, rateIn: 50},
 		{app: "Google Chrome", remote: g2, in: 900, rateIn: 10},
 		{app: "Google Chrome", remote: other, in: 1},
-	}, you, loc)
+	}, you, loc, nil, nil)
 	if len(flows) != 2 {
 		t.Fatalf("got %d flows, want 2 (same app + city merge; unplaced stays apart)", len(flows))
 	}
@@ -131,5 +132,86 @@ func TestBuildDirectFlows(t *testing.T) {
 	}
 	if len(f.Hops) != 2 || f.Hops[0].Role != ipc.MapHopYou || f.Hops[1].IP != g2.String() || f.Hops[1].Label != "Google LLC" {
 		t.Fatalf("hops = %+v, want you → busiest address labelled by org", f.Hops)
+	}
+}
+
+func TestBuildDirectFlowsGroups(t *testing.T) {
+	spA, spB := netip.MustParseAddr("35.186.224.1"), netip.MustParseAddr("151.101.2.1")
+	tg := netip.MustParseAddr("149.154.167.51")
+	web := netip.MustParseAddr("142.250.1.9")
+	place := geo.Location{Country: "DE", City: "Frankfurt", Precision: "city", Org: "Google LLC"}
+	loc := fixedLocator{spA: place, spB: place, tg: place, web: place}
+	defs := []mapGroupDef{
+		{mapGroup: mapGroup{key: "telegram", name: "Telegram", color: "#229ed9"}, patterns: []string{"*.telegram.org", "149.154.160.0/20"}},
+		{mapGroup: mapGroup{key: "google", name: "Google (all)", color: "#ea4335"}, patterns: []string{"*.google.com"}},
+		{mapGroup: mapGroup{key: "spotify", name: "Spotify", color: "#1db954"}, patterns: []string{"*.spotify.com", "*.scdn.co"}},
+	}
+	names := map[netip.Addr]string{spB: "audio-fa.scdn.co"}
+	you := ipc.MapHopDTO{Role: ipc.MapHopYou, Label: "You"}
+	flows := buildDirectFlows([]directFlow{
+		{app: "Spotify", remote: spA, in: 10},        // by app name
+		{app: "Google Chrome", remote: spB, in: 20},  // by answered name
+		{app: "Telegram Desktop", remote: tg, in: 5}, // by IP pattern
+		{app: "Google Chrome", remote: web, in: 1},   // nothing: Chrome isn't Google
+	}, you, loc, func(a netip.Addr) string { return names[a] }, newDirectGroups(defs))
+
+	by := map[string]ipc.MapFlowDTO{}
+	for _, f := range flows {
+		by[f.Group] = f
+	}
+	if len(flows) != 3 {
+		t.Fatalf("got %d flows %+v, want spotify, telegram, app:Google Chrome", len(flows), flows)
+	}
+	sp := by["spotify"]
+	if sp.Conns != 2 || sp.GroupName != "Spotify" || sp.GroupColor != "#1db954" {
+		t.Fatalf("spotify flow = %+v", sp)
+	}
+	if len(sp.Apps) != 2 || sp.Apps[0] != "Google Chrome" {
+		t.Fatalf("spotify apps = %v", sp.Apps)
+	}
+	if !contains(sp.Hosts, "audio-fa.scdn.co") {
+		t.Fatalf("spotify hosts = %v, want the answered name", sp.Hosts)
+	}
+	if by["telegram"].Conns != 1 {
+		t.Fatalf("telegram flow missing: %+v", flows)
+	}
+	if f := by["app:Google Chrome"]; f.Conns != 1 || len(f.Apps) != 0 {
+		t.Fatalf("chrome flow = %+v", f)
+	}
+}
+
+func TestGroupAppNames(t *testing.T) {
+	got := groupAppNames(mapGroupDef{mapGroup: mapGroup{key: "anthropic", name: "Claude / Anthropic"}})
+	if strings.Join(got, ",") != "anthropic,claude,anthropic" {
+		t.Fatalf("got %v", got)
+	}
+	got = groupAppNames(mapGroupDef{mapGroup: mapGroup{key: "custom:my-vpn", name: "Google (all)"}})
+	if strings.Join(got, ",") != "myvpn,google" { // "(all)" isn't a name
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestGroupAppNamesParenList(t *testing.T) {
+	got := groupAppNames(mapGroupDef{mapGroup: mapGroup{key: "meta", name: "Meta (Facebook / Instagram / WhatsApp)"}})
+	if strings.Join(got, ",") != "meta,meta,facebook,instagram,whatsapp" {
+		t.Fatalf("got %v", got)
+	}
+	if got := groupAppNames(mapGroupDef{mapGroup: mapGroup{key: "zoom", name: "Zoom"}}); !contains(got, "zoomus") {
+		t.Fatalf("zoom names = %v, want the zoom.us alias", got)
+	}
+}
+
+func TestAnswerCache(t *testing.T) {
+	c := newAnswerCache()
+	now := time.Unix(1000, 0)
+	c.now = func() time.Time { return now }
+	a := netip.MustParseAddr("1.2.3.4")
+	c.Answer("x.example.com", []netip.Addr{a})
+	if c.name(a) != "x.example.com" {
+		t.Fatal("name not kept")
+	}
+	now = now.Add(answerKeep)
+	if c.name(a) != "" {
+		t.Fatal("expired name still answered")
 	}
 }

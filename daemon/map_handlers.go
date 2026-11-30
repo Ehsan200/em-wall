@@ -64,6 +64,7 @@ type mapService struct {
 
 	mu        sync.Mutex
 	rules     map[int64]mapRule
+	defs      []mapGroupDef // groups with patterns, for direct attribution
 	rulesAt   time.Time
 	entries   map[string]xray.Config // hidden proxy name → entry
 	entriesAt time.Time
@@ -99,7 +100,8 @@ func (m *mapService) paths(ctx context.Context, p ipc.MapPathsParams) ipc.MapPat
 		// only; show what the machine connects to directly instead
 		// (map_direct.go).
 		return ipc.MapPathsResult{
-			Flows:       buildDirectFlows(m.direct.sample(ctx, now), youHop(env, loc), loc),
+			Flows: buildDirectFlows(m.direct.sample(ctx, now), youHop(env, loc), loc,
+				dnsAnswers.name, newDirectGroups(env.defs)),
 			CityData:    m.hasCityData(),
 			Mode:        "direct",
 			GeneratedAt: now.UTC().Format(time.RFC3339),
@@ -128,8 +130,8 @@ func (m *mapService) env(ctx context.Context, now time.Time) *mapCallEnv {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.rules == nil || now.Sub(m.rulesAt) >= mapRulesTTL {
-		if r, err := m.loadRules(ctx); err == nil {
-			m.rules, m.rulesAt = r, now
+		if r, defs, err := m.loadRules(ctx); err == nil {
+			m.rules, m.defs, m.rulesAt = r, defs, now
 		}
 	}
 	if m.entries == nil || now.Sub(m.entriesAt) >= mapUpstreamsTTL {
@@ -147,7 +149,7 @@ func (m *mapService) env(ctx context.Context, now time.Time) *mapCallEnv {
 		m.names, m.namesAt = poolNodeNamesFrom(ctx, m.d.xrayStore), now
 	}
 	env := &mapCallEnv{
-		ctx: ctx, svc: m, rules: m.rules, entries: m.entries, names: m.names,
+		ctx: ctx, svc: m, rules: m.rules, defs: m.defs, entries: m.entries, names: m.names,
 		exits: mapExits.Load().snapshot(), access: activeXrayAccess.Load(),
 	}
 	if sup := m.d.xraySup; sup != nil {
@@ -181,13 +183,13 @@ func (m *mapService) publicIPLocked(now time.Time) string {
 
 // loadRules attributes every stored rule to its group: curated registry
 // first (in its order, as groups.GroupForKey does), then custom groups.
-func (m *mapService) loadRules(ctx context.Context) (map[int64]mapRule, error) {
+func (m *mapService) loadRules(ctx context.Context) (map[int64]mapRule, []mapGroupDef, error) {
 	if m.d.store == nil {
-		return map[int64]mapRule{}, nil
+		return map[int64]mapRule{}, nil, nil
 	}
 	rs, err := m.d.store.List(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var defs []mapGroupDef
 	for _, g := range groups.KnownGroups() {
@@ -204,7 +206,7 @@ func (m *mapService) loadRules(ctx context.Context) (map[int64]mapRule, error) {
 			})
 		}
 	}
-	return attributeRules(rs, defs), nil
+	return attributeRules(rs, defs), defs, nil
 }
 
 // lookupHost resolves a server host through the daemon's own upstream
@@ -312,6 +314,7 @@ type mapCallEnv struct {
 	ctx      context.Context
 	svc      *mapService
 	rules    map[int64]mapRule
+	defs     []mapGroupDef
 	entries  map[string]xray.Config
 	names    map[string]string
 	exits    map[string]string

@@ -75,7 +75,7 @@ func KnownGroups() []Group {
 				"*.ai.com",
 				"*.chatgpt.livekit.cloud",
 			},
-			Icon: svgBranded("O", "#0d0d0d", "#10a37f", "#ffffff"),
+			Icon: svgOpenAI(),
 		},
 		{
 			Key:         "google-ai",
@@ -232,7 +232,7 @@ func KnownGroups() []Group {
 				// lookup behind the proxy's availability.
 				Exclude: []string{"8.8.8.0/24", "8.8.4.0/24"},
 			},
-			Icon: svgBranded("M", "#00832d", "#ffffff", "#ffffff"),
+			Icon: svgGoogleMeet(),
 		},
 		{
 			Key:         "webrtc",
@@ -269,7 +269,7 @@ func KnownGroups() []Group {
 				"*.xirsys.com",
 				"stun.stunprotocol.org",
 			},
-			Icon: svgBranded("RTC", "#2563eb", "#dbeafe", "#ffffff"),
+			Icon: svgWebRTC(),
 		},
 		{
 			Key:         "github-copilot",
@@ -281,7 +281,7 @@ func KnownGroups() []Group {
 				"*.business.githubcopilot.com",
 				"*.copilot.github.com",
 			},
-			Icon: svgBranded("Co", "#0d1117", "#7ee787", "#ffffff"),
+			Icon: svgCopilot(),
 		},
 		{
 			Key:         "cursor",
@@ -336,7 +336,7 @@ func KnownGroups() []Group {
 				"*.moonshot.cn", // kimi.moonshot.cn, api/platform (CN), statics + kimi-file/kimi-img CDN
 				"*.moonshot.ai", // api.moonshot.ai, platform.moonshot.ai (international)
 			},
-			Icon: svgBranded("K", "#000000", "#1783ff", "#ffffff"),
+			Icon: svgKimi(),
 		},
 		{
 			Key:         "grok",
@@ -599,7 +599,7 @@ func KnownGroups() []Group {
 				"*.ghcr.io",
 				"*.k8slens.dev",
 			},
-			Icon: svgBranded("K8", "#326ce5", "#326ce5", "#ffffff"),
+			Icon: svgKubernetes(),
 		},
 		{
 			Key:         "homebrew",
@@ -671,7 +671,7 @@ func KnownGroups() []Group {
 				"*.adoptopenjdk.net",
 				"*.azul.com",
 			},
-			Icon: svgBranded("Mv", "#c71a36", "#ffffff", "#ffffff"),
+			Icon: svgMaven(),
 		},
 		{
 			Key:         "npm",
@@ -721,7 +721,7 @@ func KnownGroups() []Group {
 				"*.rvm.io",
 				"*.ruby-china.com",
 			},
-			Icon: svgBranded("Rb", "#cc342d", "#ffffff", "#ffffff"),
+			Icon: svgRuby(),
 		},
 		{
 			Key:         "dotnet",
@@ -736,7 +736,7 @@ func KnownGroups() []Group {
 				"dotnetbuilds.azureedge.net",
 				"dotnetcli.blob.core.windows.net",
 			},
-			Icon: svgBranded(".N", "#512bd4", "#ffffff", "#ffffff"),
+			Icon: svgDotNet(),
 		},
 		{
 			Key:         "php",
@@ -747,7 +747,7 @@ func KnownGroups() []Group {
 				"*.getcomposer.org",
 				"*.php.net",
 			},
-			Icon: svgBranded("PHP", "#777bb4", "#ffffff", "#ffffff"),
+			Icon: svgPHP(),
 		},
 		{
 			Key:         "hashicorp",
@@ -759,7 +759,7 @@ func KnownGroups() []Group {
 				"*.vagrantup.com",
 				"*.vagrantcloud.com",
 			},
-			Icon: svgBranded("Tf", "#7b42bc", "#ffffff", "#ffffff"),
+			Icon: svgTerraform(),
 		},
 		{
 			Key:         "android-studio",
@@ -838,7 +838,7 @@ func KnownGroups() []Group {
 				// cdn-static-1, cdn-client, glyph).
 				"*.medium.com",
 			},
-			Icon: svgBranded("M", "#000000", "#000000", "#ffffff"),
+			Icon: svgMedium(),
 		},
 		{
 			Key:         "airbnb",
@@ -876,7 +876,7 @@ func KnownGroups() []Group {
 				"*.booking.cn",  // China storefront
 				"*.bookingholdings.com",
 			},
-			Icon: svgBranded("B.", "#003580", "#0071c2", "#ffffff"),
+			Icon: svgBooking(),
 		},
 		{
 			Key:         "apple",
@@ -948,6 +948,1224 @@ func KnownGroups() []Group {
 			Icon: svgSony(),
 		},
 		{
+			Key:         "netflix",
+			DisplayName: "Netflix",
+			Description: "Netflix web/app, video (Open Connect) and image CDNs",
+			Patterns: []string{
+				"*.netflix.com",
+				"*.netflix.net",
+				"*.nflxvideo.net",
+				"*.nflximg.net",
+				"*.nflximg.com",
+				"*.nflxext.com",
+				"*.nflxso.net",
+				"*.nflxsearch.net",
+			},
+			Icon: svgNetflix(),
+		},
+		{
+			Key:         "twitch",
+			DisplayName: "Twitch",
+			Description: "Twitch web/app, live video edge, extensions, static CDN",
+			Patterns: []string{
+				"*.twitch.tv",
+				"*.ttvnw.net",
+				"*.jtvnw.net",
+				"*.twitchcdn.net",
+				"*.twitchsvc.net",
+				"*.ext-twitch.tv",
+			},
+			Icon: svgTwitch(),
+		},
+		{
+			Key:         "amazon",
+			DisplayName: "Amazon / Prime Video",
+			Description: "Amazon storefronts, product images, Prime Video. Not AWS: amazonaws.com hosts other companies' sites",
+			Patterns: []string{
+				"*.amazon.com",
+				"*.amazon.co.uk",
+				"*.amazon.de",
+				"*.amazon.fr",
+				"*.amazon.it",
+				"*.amazon.es",
+				"*.amazon.ca",
+				"*.amazon.co.jp",
+				"*.amazon.in",
+				"*.amazon.com.tr",
+				"*.amazon.ae",
+				"*.media-amazon.com",
+				"*.ssl-images-amazon.com",
+				"*.images-amazon.com",
+				"*.primevideo.com",
+				"*.amazonvideo.com",
+				"*.aiv-cdn.net",
+				"*.aiv-delivery.net",
+				"*.pv-cdn.net",
+			},
+			Icon: svgAmazon(),
+		},
+		{
+			Key:         "reddit",
+			DisplayName: "Reddit",
+			Description: "Reddit web/app, image/video hosts, static CDN",
+			Patterns: []string{
+				"*.reddit.com",
+				"*.redd.it",
+				"*.redditmedia.com",
+				"*.redditstatic.com",
+				"*.reddituploads.com",
+				"*.redditspace.com",
+			},
+			Icon: svgReddit(),
+		},
+		{
+			Key:         "tiktok",
+			DisplayName: "TikTok",
+			Description: "TikTok web/app, API, video + image CDNs",
+			Patterns: []string{
+				"*.tiktok.com",
+				"*.tiktokv.com",
+				"*.tiktokv.us",
+				"*.tiktokv.eu",
+				"*.tiktokcdn.com",
+				"*.tiktokcdn-us.com",
+				"*.tiktokcdn-eu.com",
+				"*.ttwstatic.com",
+				"*.ibytedtos.com",
+				"*.ibyteimg.com",
+				"*.byteoversea.com",
+				"*.muscdn.com",
+			},
+			Icon: svgTikTok(),
+		},
+		{
+			Key:         "discord",
+			DisplayName: "Discord",
+			Description: "Discord app/web, gateway, media + attachment CDN, voice",
+			Patterns: []string{
+				"*.discord.com",
+				"*.discord.gg",
+				"*.discordapp.com",
+				"*.discordapp.net",
+				"*.discord.media",
+				"*.discordcdn.com",
+				"*.discord.dev",
+				"*.discord.new",
+				"*.discordstatus.com",
+				"*.dis.gd",
+			},
+			Icon: svgDiscord(),
+		},
+		{
+			Key:         "slack",
+			DisplayName: "Slack",
+			Description: "Slack app/web, edge, files + image proxy",
+			Patterns: []string{
+				"*.slack.com",
+				"*.slack-edge.com",
+				"*.slack-imgs.com",
+				"*.slack-files.com",
+				"*.slack-msgs.com",
+				"*.slack-core.com",
+				"*.slack-redir.net",
+				"*.slackb.com",
+			},
+			Icon: svgSlack(),
+		},
+		{
+			Key:         "zoom",
+			DisplayName: "Zoom",
+			Description: "Zoom meetings app/web and its media servers",
+			Patterns: []string{
+				"*.zoom.us",
+				"*.zoom.com",
+				"*.zoomgov.com",
+			},
+			Icon: svgZoom(),
+		},
+		{
+			Key:         "dropbox",
+			DisplayName: "Dropbox",
+			Description: "Dropbox app/web, API, file content + static CDN",
+			Patterns: []string{
+				"*.dropbox.com",
+				"*.dropboxapi.com",
+				"*.dropboxusercontent.com",
+				"*.dropboxstatic.com",
+				"*.getdropbox.com",
+				"*.db.tt",
+			},
+			Icon: svgDropbox(),
+		},
+		{
+			Key:         "steam",
+			DisplayName: "Steam",
+			Description: "Steam store, community, downloads + content servers, Valve",
+			Patterns: []string{
+				"*.steampowered.com",
+				"*.steamcommunity.com",
+				"*.steamstatic.com",
+				"*.steamcontent.com",
+				"*.steamserver.net",
+				"*.steamusercontent.com",
+				"*.steamgames.com",
+				"*.steam-chat.com",
+				"*.valvesoftware.com",
+			},
+			Icon: svgSteam(),
+		},
+		{
+			Key:         "snapchat",
+			DisplayName: "Snapchat",
+			Description: "Snapchat app/web, Snap API, media CDNs",
+			Patterns: []string{
+				"*.snapchat.com",
+				"*.snap.com",
+				"*.sc-cdn.net",
+				"*.sc-static.net",
+				"*.sc-prod.net",
+				"*.snapkit.com",
+				"*.snapads.com",
+			},
+			Icon: svgSnapchat(),
+		},
+		{
+			Key:         "pinterest",
+			DisplayName: "Pinterest",
+			Description: "Pinterest web/app, image CDN, short links",
+			Patterns: []string{
+				"*.pinterest.com",
+				"*.pinimg.com",
+				"*.pin.it",
+				"*.pinterest.co.uk",
+				"*.pinterest.de",
+				"*.pinterest.fr",
+			},
+			Icon: svgPinterest(),
+		},
+		{
+			Key:         "signal",
+			DisplayName: "Signal",
+			Description: "Signal messenger: chat, CDN, group links",
+			Patterns: []string{
+				"*.signal.org",
+				"*.whispersystems.org",
+				"*.signal.art",
+				"*.signal.group",
+				"*.signal.me",
+			},
+			Icon: svgSignal(),
+		},
+		{
+			Key:         "viber",
+			DisplayName: "Viber",
+			Description: "Viber messenger app, media + API hosts",
+			Patterns: []string{
+				"*.viber.com",
+				"*.viber.io",
+			},
+			Icon: svgViber(),
+		},
+		{
+			Key:         "wechat",
+			DisplayName: "WeChat",
+			Description: "WeChat / Weixin app and web (only its own qq.com hosts, not all of QQ)",
+			Patterns: []string{
+				"*.wechat.com",
+				"*.weixin.qq.com",
+				"*.wx.qq.com",
+				"*.wechatapp.com",
+				"*.wechatpay.com",
+			},
+			Icon: svgWeChat(),
+		},
+		{
+			Key:         "deezer",
+			DisplayName: "Deezer",
+			Description: "Deezer app/web, audio + image CDN",
+			Patterns: []string{
+				"*.deezer.com",
+				"*.dzcdn.net",
+			},
+			Icon: svgDeezer(),
+		},
+		{
+			Key:         "tidal",
+			DisplayName: "Tidal",
+			Description: "Tidal app/web and streaming hosts",
+			Patterns: []string{
+				"*.tidal.com",
+				"*.tidalhifi.com",
+			},
+			Icon: svgTidal(),
+		},
+		{
+			Key:         "disney-plus",
+			DisplayName: "Disney+",
+			Description: "Disney+ app/web, BAMTech/Disney Streaming playback + CDNs",
+			Patterns: []string{
+				"*.disneyplus.com",
+				"*.disney-plus.net",
+				"*.dssott.com",
+				"*.bamgrid.com",
+				"*.disneystreaming.com",
+			},
+			Icon: svgDisneyPlus(),
+		},
+		{
+			Key:         "max",
+			DisplayName: "Max (HBO)",
+			Description: "Max / HBO Max app/web and playback CDN",
+			Patterns: []string{
+				"*.max.com",
+				"*.hbomax.com",
+				"*.hbo.com",
+				"*.hbomaxcdn.com",
+			},
+			Icon: svgMax(),
+		},
+		{
+			Key:         "hulu",
+			DisplayName: "Hulu",
+			Description: "Hulu app/web, streams + image CDN",
+			Patterns: []string{
+				"*.hulu.com",
+				"*.hulustream.com",
+				"*.huluim.com",
+			},
+			Icon: svgHulu(),
+		},
+		{
+			Key:         "vimeo",
+			DisplayName: "Vimeo",
+			Description: "Vimeo web/player, video CDN",
+			Patterns: []string{
+				"*.vimeo.com",
+				"*.vimeocdn.com",
+			},
+			Icon: svgVimeo(),
+		},
+		{
+			Key:         "epic-games",
+			DisplayName: "Epic Games",
+			Description: "Epic Games Store/launcher, Fortnite, Unreal Engine, Easy Anti-Cheat",
+			Patterns: []string{
+				"*.epicgames.com",
+				"*.epicgames.dev",
+				"*.epicgames.net",
+				"*.unrealengine.com",
+				"*.fortnite.com",
+				"*.easyanticheat.net",
+			},
+			Icon: svgEpicGames(),
+		},
+		{
+			Key:         "riot-games",
+			DisplayName: "Riot Games",
+			Description: "Riot Client, League of Legends, Valorant",
+			Patterns: []string{
+				"*.riotgames.com",
+				"*.riotcdn.net",
+				"*.leagueoflegends.com",
+				"*.playvalorant.com",
+				"*.pvp.net",
+			},
+			Icon: svgRiotGames(),
+		},
+		{
+			Key:         "roblox",
+			DisplayName: "Roblox",
+			Description: "Roblox app/web, game + asset CDN",
+			Patterns: []string{
+				"*.roblox.com",
+				"*.rbxcdn.com",
+				"*.rbx.com",
+				"*.robloxlabs.com",
+			},
+			Icon: svgRoblox(),
+		},
+		{
+			Key:         "wikipedia",
+			DisplayName: "Wikipedia",
+			Description: "Wikipedia and the Wikimedia sister sites + media upload host",
+			Patterns: []string{
+				"*.wikipedia.org",
+				"*.wikimedia.org",
+				"*.wiktionary.org",
+				"*.wikidata.org",
+				"*.mediawiki.org",
+				"*.wikibooks.org",
+				"*.wikiquote.org",
+				"*.wikisource.org",
+				"*.wikivoyage.org",
+				"*.wikinews.org",
+				"*.wikiversity.org",
+			},
+			Icon: svgWikipedia(),
+		},
+		{
+			Key:         "stackoverflow",
+			DisplayName: "Stack Overflow",
+			Description: "Stack Overflow and the Stack Exchange network, static CDN",
+			Patterns: []string{
+				"*.stackoverflow.com",
+				"*.stackexchange.com",
+				"*.sstatic.net",
+				"*.serverfault.com",
+				"*.superuser.com",
+				"*.askubuntu.com",
+				"*.mathoverflow.net",
+				"*.stackauth.com",
+			},
+			Icon: svgStackOverflow(),
+		},
+		{
+			Key:         "canva",
+			DisplayName: "Canva",
+			Description: "Canva editor web/app and its asset hosts",
+			Patterns: []string{
+				"*.canva.com",
+				"*.canva.dev",
+			},
+			Icon: svgCanva(),
+		},
+		{
+			Key:         "duolingo",
+			DisplayName: "Duolingo",
+			Description: "Duolingo app/web",
+			Patterns: []string{
+				"*.duolingo.com",
+			},
+			Icon: svgDuolingo(),
+		},
+		{
+			Key:         "paypal",
+			DisplayName: "PayPal",
+			Description: "PayPal checkout/app, static assets, Braintree, Venmo",
+			Patterns: []string{
+				"*.paypal.com",
+				"*.paypalobjects.com",
+				"*.paypal.me",
+				"*.braintreegateway.com",
+				"*.venmo.com",
+			},
+			Icon: svgPayPal(),
+		},
+		{
+			Key:         "ebay",
+			DisplayName: "eBay",
+			Description: "eBay storefronts, images, static assets",
+			Patterns: []string{
+				"*.ebay.com",
+				"*.ebayimg.com",
+				"*.ebaystatic.com",
+				"*.ebaydesc.com",
+				"*.ebay.co.uk",
+				"*.ebay.de",
+			},
+			Icon: svgEbay(),
+		},
+		{
+			Key:         "aliexpress",
+			DisplayName: "AliExpress / Alibaba",
+			Description: "AliExpress and Alibaba storefronts plus their shared alicdn asset CDN",
+			Patterns: []string{
+				"*.aliexpress.com",
+				"*.aliexpress.us",
+				"*.aliexpress.ru",
+				"*.alibaba.com",
+				"*.alicdn.com",
+			},
+			Icon: svgAliExpress(),
+		},
+		{
+			Key:         "proton",
+			DisplayName: "Proton",
+			Description: "Proton Mail, VPN, Drive, Pass accounts and apps",
+			Patterns: []string{
+				"*.proton.me",
+				"*.protonmail.com",
+				"*.protonmail.ch",
+				"*.protonvpn.com",
+				"*.pm.me",
+				"*.protonstatus.com",
+			},
+			Icon: svgProton(),
+		},
+		{
+			Key:         "line",
+			DisplayName: "LINE",
+			Description: "LINE messenger app, stickers + media CDNs",
+			Patterns: []string{
+				"*.line.me",
+				"*.line-apps.com",
+				"*.line-scdn.net",
+				"*.line-cdn.net",
+				"*.linecorp.com",
+			},
+			Icon: svgLine(),
+		},
+		{
+			Key:         "kakao",
+			DisplayName: "KakaoTalk",
+			Description: "KakaoTalk messenger and Kakao services, CDN",
+			Patterns: []string{
+				"*.kakao.com",
+				"*.kakaocdn.net",
+				"*.kakao.co.kr",
+				"*.daumcdn.net",
+			},
+			Icon: svgKakao(),
+		},
+		{
+			Key:         "bluesky",
+			DisplayName: "Bluesky",
+			Description: "Bluesky app/web, PDS + relay hosts",
+			Patterns: []string{
+				"*.bsky.app",
+				"*.bsky.social",
+				"*.bsky.network",
+				"*.bsky.chat",
+			},
+			Icon: svgBluesky(),
+		},
+		{
+			Key:         "tumblr",
+			DisplayName: "Tumblr",
+			Description: "Tumblr web/app and media CDN",
+			Patterns: []string{
+				"*.tumblr.com",
+			},
+			Icon: svgTumblr(),
+		},
+		{
+			Key:         "quora",
+			DisplayName: "Quora",
+			Description: "Quora web/app and CDN",
+			Patterns: []string{
+				"*.quora.com",
+				"*.quoracdn.net",
+			},
+			Icon: svgQuora(),
+		},
+		{
+			Key:         "vk",
+			DisplayName: "VK",
+			Description: "VK (VKontakte) web/app, user content, audio/video CDNs",
+			Patterns: []string{
+				"*.vk.com",
+				"*.vk.me",
+				"*.userapi.com",
+				"*.vkuser.net",
+				"*.vk-cdn.net",
+				"*.vkuseraudio.net",
+				"*.vkuservideo.net",
+			},
+			Icon: svgVk(),
+		},
+		{
+			Key:         "matrix",
+			DisplayName: "Matrix / Element",
+			Description: "Matrix.org homeserver and the Element client",
+			Patterns: []string{
+				"*.matrix.org",
+				"*.element.io",
+			},
+			Icon: svgMatrix(),
+		},
+		{
+			Key:         "substack",
+			DisplayName: "Substack",
+			Description: "Substack newsletters, app and media CDN",
+			Patterns: []string{
+				"*.substack.com",
+				"*.substackcdn.com",
+			},
+			Icon: svgSubstack(),
+		},
+		{
+			Key:         "patreon",
+			DisplayName: "Patreon",
+			Description: "Patreon web/app and media CDN",
+			Patterns: []string{
+				"*.patreon.com",
+				"*.patreonusercontent.com",
+			},
+			Icon: svgPatreon(),
+		},
+		{
+			Key:         "audible",
+			DisplayName: "Audible",
+			Description: "Audible audiobooks app/web",
+			Patterns: []string{
+				"*.audible.com",
+				"*.audible.co.uk",
+				"*.audible.de",
+				"*.audible.fr",
+				"*.audible.ca",
+			},
+			Icon: svgAudible(),
+		},
+		{
+			Key:         "bandcamp",
+			DisplayName: "Bandcamp",
+			Description: "Bandcamp artist pages and audio/image CDN",
+			Patterns: []string{
+				"*.bandcamp.com",
+				"*.bcbits.com",
+			},
+			Icon: svgBandcamp(),
+		},
+		{
+			Key:         "plex",
+			DisplayName: "Plex",
+			Description: "Plex app, account and relay hosts (plex.direct is your own server)",
+			Patterns: []string{
+				"*.plex.tv",
+				"*.plex.direct",
+				"*.plex.app",
+			},
+			Icon: svgPlex(),
+		},
+		{
+			Key:         "paramount-plus",
+			DisplayName: "Paramount+",
+			Description: "Paramount+ app/web and playback CDN",
+			Patterns: []string{
+				"*.paramountplus.com",
+				"*.pplusstatic.com",
+				"*.cbsivideo.com",
+			},
+			Icon: svgParamountPlus(),
+		},
+		{
+			Key:         "peacock",
+			DisplayName: "Peacock",
+			Description: "Peacock app/web and playback hosts",
+			Patterns: []string{
+				"*.peacocktv.com",
+				"*.peacocktv.net",
+			},
+			Icon: svgPeacock(),
+		},
+		{
+			Key:         "dailymotion",
+			DisplayName: "Dailymotion",
+			Description: "Dailymotion web/player and video CDN",
+			Patterns: []string{
+				"*.dailymotion.com",
+				"*.dmcdn.net",
+				"*.dm-event.net",
+			},
+			Icon: svgDailymotion(),
+		},
+		{
+			Key:         "imdb",
+			DisplayName: "IMDb",
+			Description: "IMDb web/app",
+			Patterns: []string{
+				"*.imdb.com",
+			},
+			Icon: svgImdb(),
+		},
+		{
+			Key:         "kick",
+			DisplayName: "Kick",
+			Description: "Kick live streaming web/app",
+			Patterns: []string{
+				"*.kick.com",
+			},
+			Icon: svgKick(),
+		},
+		{
+			Key:         "box",
+			DisplayName: "Box",
+			Description: "Box cloud storage web/app and file hosts",
+			Patterns: []string{
+				"*.box.com",
+				"*.boxcdn.net",
+				"*.box.net",
+				"*.boxcloud.com",
+			},
+			Icon: svgBox(),
+		},
+		{
+			Key:         "evernote",
+			DisplayName: "Evernote",
+			Description: "Evernote web/app and sync hosts",
+			Patterns: []string{
+				"*.evernote.com",
+			},
+			Icon: svgEvernote(),
+		},
+		{
+			Key:         "todoist",
+			DisplayName: "Todoist",
+			Description: "Todoist app/web",
+			Patterns: []string{
+				"*.todoist.com",
+			},
+			Icon: svgTodoist(),
+		},
+		{
+			Key:         "asana",
+			DisplayName: "Asana",
+			Description: "Asana app/web",
+			Patterns: []string{
+				"*.asana.com",
+			},
+			Icon: svgAsana(),
+		},
+		{
+			Key:         "monday",
+			DisplayName: "monday.com",
+			Description: "monday.com work OS app/web",
+			Patterns: []string{
+				"*.monday.com",
+			},
+			Icon: svgMonday(),
+		},
+		{
+			Key:         "clickup",
+			DisplayName: "ClickUp",
+			Description: "ClickUp app/web and attachments",
+			Patterns: []string{
+				"*.clickup.com",
+				"*.clickup-attachments.com",
+			},
+			Icon: svgClickup(),
+		},
+		{
+			Key:         "airtable",
+			DisplayName: "Airtable",
+			Description: "Airtable app/web and attachment hosts",
+			Patterns: []string{
+				"*.airtable.com",
+				"*.airtableusercontent.com",
+			},
+			Icon: svgAirtable(),
+		},
+		{
+			Key:         "miro",
+			DisplayName: "Miro",
+			Description: "Miro whiteboard app/web",
+			Patterns: []string{
+				"*.miro.com",
+				"*.realtimeboard.com",
+			},
+			Icon: svgMiro(),
+		},
+		{
+			Key:         "linear",
+			DisplayName: "Linear",
+			Description: "Linear issue tracker app/web",
+			Patterns: []string{
+				"*.linear.app",
+			},
+			Icon: svgLinear(),
+		},
+		{
+			Key:         "obsidian",
+			DisplayName: "Obsidian",
+			Description: "Obsidian app, sync + publish hosts",
+			Patterns: []string{
+				"*.obsidian.md",
+			},
+			Icon: svgObsidian(),
+		},
+		{
+			Key:         "1password",
+			DisplayName: "1Password",
+			Description: "1Password app/web and sync hosts",
+			Patterns: []string{
+				"*.1password.com",
+				"*.1password.ca",
+				"*.1password.eu",
+				"*.1passwordusercontent.com",
+				"*.agilebits.com",
+			},
+			Icon: svgOnepassword(),
+		},
+		{
+			Key:         "bitwarden",
+			DisplayName: "Bitwarden",
+			Description: "Bitwarden vault app/web, identity + API",
+			Patterns: []string{
+				"*.bitwarden.com",
+				"*.bitwarden.eu",
+				"*.bitwarden.net",
+			},
+			Icon: svgBitwarden(),
+		},
+		{
+			Key:         "grammarly",
+			DisplayName: "Grammarly",
+			Description: "Grammarly app, extension + API hosts",
+			Patterns: []string{
+				"*.grammarly.com",
+				"*.grammarly.io",
+				"*.grammarly.net",
+			},
+			Icon: svgGrammarly(),
+		},
+		{
+			Key:         "deepl",
+			DisplayName: "DeepL",
+			Description: "DeepL translator app/web and API",
+			Patterns: []string{
+				"*.deepl.com",
+			},
+			Icon: svgDeepl(),
+		},
+		{
+			Key:         "webex",
+			DisplayName: "Webex",
+			Description: "Cisco Webex meetings app/web and media",
+			Patterns: []string{
+				"*.webex.com",
+				"*.wbx2.com",
+				"*.ciscospark.com",
+			},
+			Icon: svgWebex(),
+		},
+		{
+			Key:         "teamviewer",
+			DisplayName: "TeamViewer",
+			Description: "TeamViewer remote control, account + routing hosts",
+			Patterns: []string{
+				"*.teamviewer.com",
+				"*.teamviewer.net",
+			},
+			Icon: svgTeamviewer(),
+		},
+		{
+			Key:         "anydesk",
+			DisplayName: "AnyDesk",
+			Description: "AnyDesk remote desktop, relay + account hosts",
+			Patterns: []string{
+				"*.anydesk.com",
+				"*.net.anydesk.com",
+			},
+			Icon: svgAnydesk(),
+		},
+		{
+			Key:         "gitlab",
+			DisplayName: "GitLab",
+			Description: "GitLab.com, registry, Pages, static assets",
+			Patterns: []string{
+				"*.gitlab.com",
+				"*.gitlab.net",
+				"*.gitlab-static.net",
+				"*.gitlab.io",
+			},
+			Icon: svgGitlab(),
+		},
+		{
+			Key:         "postman",
+			DisplayName: "Postman",
+			Description: "Postman app, sync + API network",
+			Patterns: []string{
+				"*.postman.com",
+				"*.getpostman.com",
+				"*.pstmn.io",
+				"*.postman.co",
+			},
+			Icon: svgPostman(),
+		},
+		{
+			Key:         "digitalocean",
+			DisplayName: "DigitalOcean",
+			Description: "DigitalOcean control panel and API (not droplets or Spaces you host)",
+			Patterns: []string{
+				"*.digitalocean.com",
+			},
+			Icon: svgDigitalocean(),
+		},
+		{
+			Key:         "replit",
+			DisplayName: "Replit",
+			Description: "Replit IDE and hosted repls",
+			Patterns: []string{
+				"*.replit.com",
+				"*.repl.co",
+				"*.replit.dev",
+			},
+			Icon: svgReplit(),
+		},
+		{
+			Key:         "duckduckgo",
+			DisplayName: "DuckDuckGo",
+			Description: "DuckDuckGo search, browser + email protection",
+			Patterns: []string{
+				"*.duckduckgo.com",
+				"*.duck.com",
+				"*.ddg.gg",
+			},
+			Icon: svgDuckduckgo(),
+		},
+		{
+			Key:         "deepseek",
+			DisplayName: "DeepSeek",
+			Description: "DeepSeek chat app/web and API",
+			Patterns: []string{
+				"*.deepseek.com",
+			},
+			Icon: svgDeepseek(),
+		},
+		{
+			Key:         "midjourney",
+			DisplayName: "Midjourney",
+			Description: "Midjourney web app and image CDN",
+			Patterns: []string{
+				"*.midjourney.com",
+			},
+			Icon: svgMidjourney(),
+		},
+		{
+			Key:         "character-ai",
+			DisplayName: "Character.AI",
+			Description: "Character.AI app/web",
+			Patterns: []string{
+				"*.character.ai",
+			},
+			Icon: svgCharacterAi(),
+		},
+		{
+			Key:         "poe",
+			DisplayName: "Poe",
+			Description: "Poe (Quora) multi-bot chat app/web and CDN",
+			Patterns: []string{
+				"*.poe.com",
+				"*.poecdn.net",
+			},
+			Icon: svgPoe(),
+		},
+		{
+			Key:         "elevenlabs",
+			DisplayName: "ElevenLabs",
+			Description: "ElevenLabs voice app/web and API",
+			Patterns: []string{
+				"*.elevenlabs.io",
+			},
+			Icon: svgElevenlabs(),
+		},
+		{
+			Key:         "suno",
+			DisplayName: "Suno",
+			Description: "Suno AI music app/web",
+			Patterns: []string{
+				"*.suno.com",
+				"*.suno.ai",
+			},
+			Icon: svgSuno(),
+		},
+		{
+			Key:         "openrouter",
+			DisplayName: "OpenRouter",
+			Description: "OpenRouter LLM gateway app and API",
+			Patterns: []string{
+				"*.openrouter.ai",
+			},
+			Icon: svgOpenrouter(),
+		},
+		{
+			Key:         "groq",
+			DisplayName: "Groq",
+			Description: "Groq LPU inference console and API",
+			Patterns: []string{
+				"*.groq.com",
+			},
+			Icon: svgGroq(),
+		},
+		{
+			Key:         "ea",
+			DisplayName: "EA",
+			Description: "EA app, Origin, EA account and game services",
+			Patterns: []string{
+				"*.ea.com",
+				"*.origin.com",
+			},
+			Icon: svgEa(),
+		},
+		{
+			Key:         "ubisoft",
+			DisplayName: "Ubisoft",
+			Description: "Ubisoft Connect launcher, store + game services",
+			Patterns: []string{
+				"*.ubisoft.com",
+				"*.ubi.com",
+				"*.ubisoftconnect.com",
+				"*.uplay.com",
+			},
+			Icon: svgUbisoft(),
+		},
+		{
+			Key:         "nintendo",
+			DisplayName: "Nintendo",
+			Description: "Nintendo accounts, eShop and Switch online services",
+			Patterns: []string{
+				"*.nintendo.com",
+				"*.nintendo.net",
+				"*.nintendo.co.jp",
+				"*.nintendo.co.uk",
+			},
+			Icon: svgNintendo(),
+		},
+		{
+			Key:         "gog",
+			DisplayName: "GOG",
+			Description: "GOG.com store, GOG Galaxy and downloads",
+			Patterns: []string{
+				"*.gog.com",
+				"*.gog-statics.com",
+				"*.gogalaxy.com",
+			},
+			Icon: svgGog(),
+		},
+		{
+			Key:         "chess",
+			DisplayName: "Chess.com / Lichess",
+			Description: "Chess.com and Lichess sites, apps and CDNs",
+			Patterns: []string{
+				"*.chess.com",
+				"*.chesscomfiles.com",
+				"*.lichess.org",
+				"*.lichess.ovh",
+				"*.lichess1.org",
+			},
+			Icon: svgChess(),
+		},
+		{
+			Key:         "etsy",
+			DisplayName: "Etsy",
+			Description: "Etsy marketplace and image CDN",
+			Patterns: []string{
+				"*.etsy.com",
+				"*.etsystatic.com",
+			},
+			Icon: svgEtsy(),
+		},
+		{
+			Key:         "walmart",
+			DisplayName: "Walmart",
+			Description: "Walmart storefront and image CDN",
+			Patterns: []string{
+				"*.walmart.com",
+				"*.walmartimages.com",
+			},
+			Icon: svgWalmart(),
+		},
+		{
+			Key:         "temu",
+			DisplayName: "Temu",
+			Description: "Temu storefront and image CDN",
+			Patterns: []string{
+				"*.temu.com",
+				"*.kwcdn.com",
+			},
+			Icon: svgTemu(),
+		},
+		{
+			Key:         "shein",
+			DisplayName: "SHEIN",
+			Description: "SHEIN storefront and static CDN",
+			Patterns: []string{
+				"*.shein.com",
+				"*.ltwebstatic.com",
+			},
+			Icon: svgShein(),
+		},
+		{
+			Key:         "binance",
+			DisplayName: "Binance",
+			Description: "Binance exchange app/web and static CDN",
+			Patterns: []string{
+				"*.binance.com",
+				"*.bnbstatic.com",
+				"*.binance.info",
+			},
+			Icon: svgBinance(),
+		},
+		{
+			Key:         "coinbase",
+			DisplayName: "Coinbase",
+			Description: "Coinbase exchange and wallet app/web",
+			Patterns: []string{
+				"*.coinbase.com",
+				"*.cbhq.net",
+			},
+			Icon: svgCoinbase(),
+		},
+		{
+			Key:         "revolut",
+			DisplayName: "Revolut",
+			Description: "Revolut banking app/web",
+			Patterns: []string{
+				"*.revolut.com",
+			},
+			Icon: svgRevolut(),
+		},
+		{
+			Key:         "wise",
+			DisplayName: "Wise",
+			Description: "Wise (TransferWise) money transfer app/web",
+			Patterns: []string{
+				"*.wise.com",
+				"*.transferwise.com",
+			},
+			Icon: svgWise(),
+		},
+		{
+			Key:         "uber",
+			DisplayName: "Uber",
+			Description: "Uber and Uber Eats apps/web",
+			Patterns: []string{
+				"*.uber.com",
+				"*.ubereats.com",
+			},
+			Icon: svgUber(),
+		},
+		{
+			Key:         "expedia",
+			DisplayName: "Expedia",
+			Description: "Expedia travel booking",
+			Patterns: []string{
+				"*.expedia.com",
+			},
+			Icon: svgExpedia(),
+		},
+		{
+			Key:         "tripadvisor",
+			DisplayName: "Tripadvisor",
+			Description: "Tripadvisor web/app and image CDN",
+			Patterns: []string{
+				"*.tripadvisor.com",
+				"*.tacdn.com",
+			},
+			Icon: svgTripadvisor(),
+		},
+		{
+			Key:         "nordvpn",
+			DisplayName: "NordVPN",
+			Description: "NordVPN app, account and API hosts",
+			Patterns: []string{
+				"*.nordvpn.com",
+				"*.nordcdn.com",
+				"*.nordaccount.com",
+			},
+			Icon: svgNordvpn(),
+		},
+		{
+			Key:         "expressvpn",
+			DisplayName: "ExpressVPN",
+			Description: "ExpressVPN app, account and API hosts",
+			Patterns: []string{
+				"*.expressvpn.com",
+			},
+			Icon: svgExpressvpn(),
+		},
+		{
+			Key:         "mullvad",
+			DisplayName: "Mullvad",
+			Description: "Mullvad VPN app, account and API",
+			Patterns: []string{
+				"*.mullvad.net",
+			},
+			Icon: svgMullvad(),
+		},
+		{
+			Key:         "mozilla",
+			DisplayName: "Mozilla",
+			Description: "Mozilla and Firefox services: accounts, sync, add-ons, updates (not your browsing)",
+			Patterns: []string{
+				"*.mozilla.org",
+				"*.mozilla.com",
+				"*.mozilla.net",
+				"*.firefox.com",
+				"*.mozgcp.net",
+				"*.mozaws.net",
+			},
+			Icon: svgMozilla(),
+		},
+		{
+			Key:         "brave",
+			DisplayName: "Brave",
+			Description: "Brave browser services: updates, sync, rewards, search (not your browsing)",
+			Patterns: []string{
+				"*.brave.com",
+				"*.brave.software",
+				"*.bravesoftware.com",
+			},
+			Icon: svgBrave(),
+		},
+		{
+			Key:         "aparat",
+			DisplayName: "Aparat",
+			Description: "Aparat video site (Iran)",
+			Patterns: []string{
+				"*.aparat.com",
+				"*.aparat.cam",
+			},
+			Icon: svgAparat(),
+		},
+		{
+			Key:         "digikala",
+			DisplayName: "Digikala",
+			Description: "Digikala marketplace (Iran)",
+			Patterns: []string{
+				"*.digikala.com",
+				"*.dkstatics-public.digikala.com",
+			},
+			Icon: svgDigikala(),
+		},
+		{
+			Key:         "snapp",
+			DisplayName: "Snapp",
+			Description: "Snapp ride-hailing and SnappFood (Iran)",
+			Patterns: []string{
+				"*.snapp.ir",
+				"*.snapp.taxi",
+				"*.snappfood.ir",
+				"*.snapp.express",
+			},
+			Icon: svgSnapp(),
+		},
+		{
+			Key:         "tapsi",
+			DisplayName: "Tapsi",
+			Description: "Tapsi ride-hailing app/web (Iran)",
+			Patterns: []string{
+				"*.tapsi.ir",
+				"*.tapsi.cab",
+			},
+			Icon: svgBranded("T", "#ff6a13", "#c2410c", "#ffffff"),
+		},
+		{
+			Key:         "divar",
+			DisplayName: "Divar",
+			Description: "Divar classifieds (Iran)",
+			Patterns: []string{
+				"*.divar.ir",
+				"*.divarcdn.com",
+			},
+			Icon: svgDivar(),
+		},
+		{
+			Key:         "cloudflare",
+			DisplayName: "Cloudflare",
+			Description: "Cloudflare's own products: dashboard + API, WARP client, Zero Trust / Access, 1.1.1.1 DNS. Not the CDN: sites behind Cloudflare, Workers and Pages (cloudflare.net, workers.dev, pages.dev) stay with their owners",
+			Patterns: []string{
+				"*.cloudflare.com",
+				"*.cloudflareclient.com",
+				"*.cloudflareaccess.com",
+				"*.cloudflare-gateway.com",
+				"*.cloudflare-dns.com",
+				"one.one.one.one",
+				"*.cloudflarestatus.com",
+			},
+			Icon: svgCloudflare(),
+		},
+		{
 			Key:         "telemetry-common",
 			DisplayName: "Common telemetry / analytics",
 			Description: "Sentry, Mixpanel, Segment, Amplitude, Datadog browser",
@@ -967,7 +2185,7 @@ func KnownGroups() []Group {
 				"*.launchdarkly.com",
 				"*.posthog.com",
 			},
-			Icon: svgBranded("T", "#6c5ce7", "#a29bfe", "#ffffff"),
+			Icon: svgTelemetry(),
 		},
 		// Last on purpose: GroupForKey attributes a host to the first group
 		// that claims it, and this group's *.microsoft.com / *.azureedge.net /
@@ -1173,12 +2391,28 @@ func FindByKey(key string) *Group {
 }
 
 // svgBranded returns an inline SVG with the given initials over a
-// rounded square in the brand colour. Same shape as the app icon
-// fallback so groups and apps look visually consistent.
+// rounded square in the brand colour: a diagonal gradient from fill toward
+// accent, a soft highlight on the top half and a hairline inner edge, so a
+// letter badge sits beside the drawn logos instead of looking like a
+// placeholder. The font shrinks with the initials' length so "PHP" fits as
+// well as "A". Same shape as the app icon fallback.
 func svgBranded(initials, fill, accent, text string) string {
+	size := "30"
+	switch n := len([]rune(initials)); {
+	case n == 2:
+		size = "24"
+	case n >= 3:
+		size = "18"
+	}
 	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" preserveAspectRatio="xMidYMid meet">` +
-		`<rect x="2" y="2" width="60" height="60" rx="14" ry="14" fill="` + fill + `" stroke="` + accent + `" stroke-width="2"/>` +
-		`<text x="32" y="42" font-family="Helvetica,Arial,sans-serif" font-size="22" font-weight="700" ` +
+		`<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
+		`<stop offset="0" stop-color="` + fill + `"/><stop offset="1" stop-color="` + accent + `"/></linearGradient>` +
+		`<linearGradient id="h" x1="0" y1="0" x2="0" y2="1">` +
+		`<stop offset="0" stop-color="#ffffff" stop-opacity="0.28"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient></defs>` +
+		`<rect x="2" y="2" width="60" height="60" rx="15" ry="15" fill="url(#g)"/>` +
+		`<path d="M17 2h30a15 15 0 0 1 15 15v9H2v-9A15 15 0 0 1 17 2z" fill="url(#h)"/>` +
+		`<rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" ry="14.25" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1.5"/>` +
+		`<text x="32" y="32" dy="0.35em" font-family="-apple-system,Helvetica Neue,Helvetica,Arial,sans-serif" font-size="` + size + `" font-weight="700" letter-spacing="-0.5" ` +
 		`text-anchor="middle" fill="` + text + `">` + initials + `</text></svg>`
 }
 
