@@ -99,7 +99,7 @@ func registerSuggestHandlers(s *ipc.Server, d *handlerDeps) {
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		return nil, d.groupsSyncTag(ctx, d.siteIndex(), p.Key)
+		return nil, d.groupsSyncTag(ctx, d.siteIndex(), p.Key, p.Patterns...)
 	})
 }
 
@@ -728,7 +728,9 @@ func fillTagDrift(dto *ipc.GroupDTO, g rules.CustomGroup, idx geo.SiteIndex, sto
 	dto.TagNew, dto.TagGone = tagDrift(g.Patterns, t, stored)
 }
 
-func (d *handlerDeps) groupsSyncTag(ctx context.Context, idx geo.SiteIndex, key string) error {
+// groupsSyncTag adds the tag's new, non-ignored patterns to the group's
+// definition — only those in only, when given.
+func (d *handlerDeps) groupsSyncTag(ctx context.Context, idx geo.SiteIndex, key string, only ...string) error {
 	g, err := d.store.GetCustomGroup(ctx, key)
 	if err != nil {
 		return err
@@ -748,6 +750,20 @@ func (d *handlerDeps) groupsSyncTag(ctx context.Context, idx geo.SiteIndex, key 
 		return err
 	}
 	add, _ := tagDrift(g.Patterns, t, stored)
+	add = loadSyncIgnores(ctx, d.store).filter(g.Key, add)
+	if len(only) > 0 {
+		want := map[string]bool{}
+		for _, w := range only {
+			want[normIgnorePattern(w)] = true
+		}
+		var picked []string
+		for _, a := range add {
+			if want[normIgnorePattern(a)] {
+				picked = append(picked, a)
+			}
+		}
+		add = picked
+	}
 	if len(add) == 0 {
 		return nil
 	}

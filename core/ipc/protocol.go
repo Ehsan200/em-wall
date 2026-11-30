@@ -51,7 +51,8 @@ const (
 	MethodSystemRoutesList       = "system.routes.list"
 	MethodGroupsList             = "groups.list"
 	MethodGroupsApply            = "groups.apply"
-	MethodGroupsSync             = "groups.sync" // top up an applied group with patterns added since
+	MethodGroupsSync             = "groups.sync"        // top up an applied group with patterns added since
+	MethodGroupsSyncIgnore       = "groups.sync-ignore" // stop (or restore) offering some of a group's new patterns
 	MethodGroupsIcon             = "groups.icon"
 	MethodGroupsDeleteRules      = "groups.delete-rules"
 	MethodGroupsSetEnabled       = "groups.set-enabled"
@@ -568,6 +569,10 @@ type GroupDTO struct {
 	SourceTag string   `json:"sourceTag,omitempty"`
 	TagNew    []string `json:"tagNew,omitempty"`
 	TagGone   []string `json:"tagGone,omitempty"`
+	// IgnoredPatterns are new patterns the user chose not to sync
+	// (groups.sync-ignore). They are already left out of MissingPatterns
+	// and TagNew, and groups.sync / groups.sync-tag skip them.
+	IgnoredPatterns []string `json:"ignoredPatterns,omitempty"`
 	// UsedBy lists hostnames em-wall itself resolves that the group's
 	// patterns cover (routing the group also routes those lookups).
 	UsedBy []SelfUseDTO `json:"usedBy,omitempty"`
@@ -640,9 +645,12 @@ type GroupsApplyParams struct {
 // enabled) of the group's existing rules, so the user doesn't have to
 // re-pick the proxy they chose when they first applied the group.
 type GroupsSyncParams struct {
-	Key       string `json:"key"`
-	Action    string `json:"action"`    // optional override
-	Interface string `json:"interface"` // optional override
+	Key string `json:"key"`
+	// Patterns, when set, limits the sync to these missing patterns; the
+	// rest stay on offer. Empty = every missing, non-ignored pattern.
+	Patterns  []string `json:"patterns,omitempty"`
+	Action    string   `json:"action"`    // optional override
+	Interface string   `json:"interface"` // optional override
 	// AckExits confirms routing through a subscription whose nodes leave
 	// from more than one exit IP (docs/xray-sub-exit.md). Without it such
 	// a write fails with an error starting "multi-exit:".
@@ -1413,7 +1421,18 @@ type MapPathsResult struct {
 	GeneratedAt string `json:"generatedAt"`
 }
 
+// GroupsSyncIgnoreParams ignores Patterns of group Key for sync (their
+// "+N new" offer goes away and Sync skips them), or with Restore puts them
+// back on offer.
+type GroupsSyncIgnoreParams struct {
+	Key      string   `json:"key"`
+	Patterns []string `json:"patterns"`
+	Restore  bool     `json:"restore,omitempty"`
+}
+
 // GroupsSyncTagParams names the geosite-sourced custom group to top up.
 type GroupsSyncTagParams struct {
 	Key string `json:"key"`
+	// Patterns, when set, adds only these of the tag's new patterns.
+	Patterns []string `json:"patterns,omitempty"`
 }

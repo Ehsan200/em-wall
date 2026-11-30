@@ -108,7 +108,20 @@ func (d *handlerDeps) syncGroup(ctx context.Context, p ipc.GroupsSyncParams) (ip
 	if err != nil {
 		return out, err
 	}
-	missing := missingGroupPatterns(pats, stored)
+	missing := loadSyncIgnores(ctx, d.store).filter(p.Key, missingGroupPatterns(pats, stored))
+	if len(p.Patterns) > 0 {
+		want := map[string]bool{}
+		for _, w := range p.Patterns {
+			want[normIgnorePattern(w)] = true
+		}
+		var picked []string
+		for _, m := range missing {
+			if want[normIgnorePattern(m)] {
+				picked = append(picked, m)
+			}
+		}
+		missing = picked
+	}
 	if len(missing) == 0 {
 		return out, nil
 	}

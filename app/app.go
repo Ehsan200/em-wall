@@ -337,6 +337,30 @@ func (a *App) SyncGroup(key, action, iface string, ackExits bool) (ipc.GroupsApp
 	return out, err
 }
 
+// SyncGroupPatterns syncs only the given missing patterns of a group,
+// reusing its existing rules' action/interface; the rest stay on offer.
+func (a *App) SyncGroupPatterns(key string, patterns []string, ackExits bool) (ipc.GroupsApplyResult, error) {
+	var out ipc.GroupsApplyResult
+	err := a.call(ipc.MethodGroupsSync, ipc.GroupsSyncParams{
+		Key: key, Patterns: patterns, AckExits: ackExits,
+	}, &out)
+	return out, err
+}
+
+// GroupsSyncTagPatterns adds only the given new geosite patterns to a
+// geosite-sourced group's definition.
+func (a *App) GroupsSyncTagPatterns(key string, patterns []string) error {
+	return a.call(ipc.MethodGroupsSyncTag, ipc.GroupsSyncTagParams{Key: key, Patterns: patterns}, nil)
+}
+
+// IgnoreGroupPatterns stops offering some of a group's new patterns for
+// sync, or with restore puts them back on offer.
+func (a *App) IgnoreGroupPatterns(key string, patterns []string, restore bool) error {
+	return a.call(ipc.MethodGroupsSyncIgnore, ipc.GroupsSyncIgnoreParams{
+		Key: key, Patterns: patterns, Restore: restore,
+	}, nil)
+}
+
 // RefreshDynamicGroups re-fetches the vendor feeds behind dynamic groups
 // (Google's published IP ranges) and reconciles any rules those groups own.
 // The daemon also does this on a timer; this is the manual path.

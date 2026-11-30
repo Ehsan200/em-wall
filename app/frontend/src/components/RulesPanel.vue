@@ -13,6 +13,7 @@ import SearchSelect from './SearchSelect.vue';
 import CustomGroupForm from './CustomGroupForm.vue';
 import ExportDialog from './ExportDialog.vue';
 import MoveToGroupDialog from './MoveToGroupDialog.vue';
+import SyncReviewDialog from './SyncReviewDialog.vue';
 import SubExitNote from './SubExitNote.vue';
 import ExitConfirmDialog from './ExitConfirmDialog.vue';
 import {
@@ -706,6 +707,19 @@ async function syncGroup(g: ipc.GroupDTO) {
   } finally {
     syncing.value = null;
   }
+}
+
+// Per-domain review: sync some of a group's new domains, ignore the rest.
+const review = ref<{ group: ipc.GroupDTO; kind: 'rules' | 'tag' } | null>(null);
+function openReview(g: ipc.GroupDTO | null, kind: 'rules' | 'tag') {
+  if (g) review.value = { group: g, kind };
+}
+async function onReviewed(msg: string) {
+  review.value = null;
+  error.value = msg;
+  await reloadGroups();
+  await refresh();
+  emit('changed');
 }
 
 async function syncAllGroups() {
@@ -1574,8 +1588,8 @@ onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); if (undoTimer) window.cl
           </button>
           <button v-if="tagNewCount(g)" class="drift-pill tag-pill"
                   :disabled="syncingTag !== null"
-                  @click="syncTag(g)"
-                  :title="`geosite:${g.sourceTag?.toLowerCase()} now also lists:\n${g.tagNew?.join('\n')}\n\nClick to add them to this group. Rules are not changed.`">
+                  @click="openReview(g, 'tag')"
+                  :title="`geosite:${g.sourceTag?.toLowerCase()} now also lists:\n${g.tagNew?.join('\n')}\n\nClick to pick which to add or ignore. Rules are not changed.`">
             {{ syncingTag === g.key ? 'Syncing…' : `+${tagNewCount(g)} from geosite` }}
           </button>
           <span v-if="tagGoneCount(g)" class="gone-pill"
@@ -1955,14 +1969,21 @@ onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); if (undoTimer) window.cl
             {{ groupEnabledState(sec.rules) === 'on' ? 'all on'
               : groupEnabledState(sec.rules) === 'off' ? 'all off' : 'mixed' }}
           </span>
-          <span v-if="missingCount(sec.group)" class="drift-pill"
-                :title="sec.group?.missingPatterns?.join('\n')">
+          <button v-if="missingCount(sec.group)" class="drift-pill"
+                  @click.stop="openReview(sec.group, 'rules')"
+                  :title="`${sec.group?.missingPatterns?.join('\n')}\n\nClick to pick which to sync or ignore.`">
             +{{ missingCount(sec.group) }} new
-          </span>
-          <span v-if="tagNewCount(sec.group)" class="drift-pill"
-                :title="`geosite:${sec.group?.sourceTag?.toLowerCase()} now also lists:\n${sec.group?.tagNew?.join('\n')}`">
+          </button>
+          <button v-if="tagNewCount(sec.group)" class="drift-pill"
+                  @click.stop="openReview(sec.group, 'tag')"
+                  :title="`geosite:${sec.group?.sourceTag?.toLowerCase()} now also lists:\n${sec.group?.tagNew?.join('\n')}\n\nClick to pick which to add or ignore.`">
             +{{ tagNewCount(sec.group) }} from geosite
-          </span>
+          </button>
+          <button v-if="sec.group?.ignoredPatterns?.length && !missingCount(sec.group) && !tagNewCount(sec.group)"
+                  class="gone-pill" @click.stop="openReview(sec.group, 'rules')"
+                  :title="`Ignored new domains:\n${sec.group?.ignoredPatterns?.join('\n')}\n\nClick to restore.`">
+            {{ sec.group?.ignoredPatterns?.length }} ignored
+          </button>
           <span v-if="tagGoneCount(sec.group)" class="gone-pill"
                 :title="`geosite:${sec.group?.sourceTag?.toLowerCase()} no longer lists:\n${sec.group?.tagGone?.join('\n')}\n\nThey stay in this group until you remove them.`">
             {{ tagGoneCount(sec.group) }} no longer listed
@@ -1976,6 +1997,12 @@ onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); if (undoTimer) window.cl
                   @click="syncGroup(sec.group)"
                   :title="`Add the ${missingCount(sec.group)} domain(s) this group gained, reusing this group's action and interface`">
             {{ syncing === sec.group.key ? 'Syncing…' : 'Sync' }}
+          </button>
+          <button v-if="missingCount(sec.group)" class="bulk-btn"
+                  :disabled="syncing !== null"
+                  @click="openReview(sec.group, 'rules')"
+                  title="Choose which new domains to sync and which to ignore">
+            Review
           </button>
           <button v-if="tagNewCount(sec.group)" class="bulk-btn"
                   :disabled="syncingTag !== null"
@@ -2235,6 +2262,12 @@ onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); if (undoTimer) window.cl
                        :custom-groups="customGroupsList"
                        @done="onMovedToGroup"
                        @close="moveOpen = false" />
+
+    <SyncReviewDialog v-if="review"
+                      :group="review.group"
+                      :kind="review.kind"
+                      @done="onReviewed"
+                      @close="review = null" />
   </div>
 </template>
 
@@ -2555,8 +2588,10 @@ tr.edit-row td {
   background: rgba(93, 160, 255, 0.16);
   color: var(--accent);
 }
-button.tag-pill { border: none; cursor: pointer; align-self: center; }
-button.tag-pill:hover { filter: brightness(1.2); }
+button.tag-pill, button.drift-pill { border: none; cursor: pointer; align-self: center; }
+button.tag-pill:hover, button.drift-pill:hover { filter: brightness(1.2); }
+button.gone-pill { background: none; cursor: pointer; }
+button.gone-pill:hover { color: var(--text); }
 .gone-pill {
   display: inline-flex;
   align-items: center;

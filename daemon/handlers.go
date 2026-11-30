@@ -566,6 +566,7 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 		registry := groups.KnownGroups()
 		out := make([]ipc.GroupDTO, 0, len(registry))
 		self := activeSuggester.Load().selfSet()
+		ignored := loadSyncIgnores(ctx, d.store)
 		for _, g := range registry {
 			pats := d.effectiveGroupPatterns(ctx, g)
 			out = append(out, ipc.GroupDTO{
@@ -576,7 +577,8 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 				Color:           groups.BrandColor(g.Key),
 				Category:        groups.Category(g.Key),
 				RuleCount:       countFor(pats),
-				MissingPatterns: missingGroupPatterns(pats, allRules),
+				MissingPatterns: ignored.filter(g.Key, missingGroupPatterns(pats, allRules)),
+				IgnoredPatterns: ignored.list(g.Key),
 				UsedBy:          usedByOrNil(pats, self),
 			})
 		}
@@ -596,11 +598,13 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 				Category:        groups.CategoryCustomKey,
 				Custom:          true,
 				RuleCount:       countFor(g.Patterns),
-				MissingPatterns: missingGroupPatterns(g.Patterns, allRules),
+				MissingPatterns: ignored.filter(g.Key, missingGroupPatterns(g.Patterns, allRules)),
+				IgnoredPatterns: ignored.list(g.Key),
 			}
 			// Geosite-sourced groups: report the tag's drift (see
 			// daemon/suggest_handlers.go). Report only — never applied here.
 			fillTagDrift(&dto, g, idx, allRules)
+			dto.TagNew = ignored.filter(g.Key, dto.TagNew)
 			dto.UsedBy = usedByOrNil(g.Patterns, self)
 			out = append(out, dto)
 		}
@@ -615,6 +619,17 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 			return nil, err
 		}
 		return d.syncGroup(ctx, p)
+	})
+
+	s.Handle(ipc.MethodGroupsSyncIgnore, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p ipc.GroupsSyncIgnoreParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if p.Key == "" {
+			return nil, fmt.Errorf("group key is required")
+		}
+		return nil, d.setSyncIgnored(ctx, p.Key, p.Patterns, p.Restore)
 	})
 
 	s.Handle(ipc.MethodGroupsApply, func(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -767,12 +782,23 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
-		// Custom (user-created) group: synthesize an initials badge from
-		// its display name + color; there's no shipped icon file.
+		// Custom (user-created) group: wear the brand icon of the curated
+		// group it stands for (by geosite tag, name or patterns); otherwise
+		// synthesize an initials badge from its display name + color.
 		if strings.HasPrefix(p.Key, rules.CustomGroupPrefix) {
 			cg, err := d.store.GetCustomGroup(ctx, p.Key)
 			if err != nil {
 				return nil, err
+			}
+			if k := groups.IconKeyForCustom(cg.DisplayName, cg.SourceTag, cg.Patterns); k != "" {
+				if g := groups.FindByKey(k); g != nil {
+					icon := groups.LoadIcon(*g)
+					return ipc.GroupIconDTO{
+						Key:     cg.Key,
+						MIME:    icon.MIME,
+						DataB64: base64.StdEncoding.EncodeToString(icon.Data),
+					}, nil
+				}
 			}
 			svg := groups.GenericSVG(cg.DisplayName, cg.Color)
 			return ipc.GroupIconDTO{
