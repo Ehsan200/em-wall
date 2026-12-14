@@ -612,6 +612,10 @@ func main() {
 						skipCount = 0
 						continue
 					}
+					if deps.repairPartialHijack() {
+						stableFor = 0
+						skipCount = 0
+					}
 				}
 				// Back off DNS health probes when stable: skip most ticks.
 				if stableFor >= skipEvery {
@@ -698,6 +702,7 @@ func main() {
 				}
 				return
 			}
+			deps.repairPartialHijack()
 			if changed, err := deps.repickUpstream(ctx); err != nil {
 				log.Printf("em-walld: upstream repick on network change failed: %v", err)
 			} else if changed {

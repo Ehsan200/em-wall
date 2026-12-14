@@ -19,7 +19,7 @@ import (
 // active.
 func (d *handlerDeps) systemDNSStatus() ipc.SystemDNSStatus {
 	active, _ := d.sysDNS.IsActive()
-	resolvers, _ := d.sysDNS.DetectResolvers()
+	resolvers, _ := d.sysDNS.DetectAllResolvers()
 	per, _ := d.sysDNS.CaptureAll()
 	d.mu.Lock()
 	upstream := splitCSV(d.upstream)
@@ -30,6 +30,26 @@ func (d *handlerDeps) systemDNSStatus() ipc.SystemDNSStatus {
 		DetectedResolvers: resolvers,
 		PerService:        per,
 	}
+}
+
+// repairPartialHijack re-applies 127.0.0.1 only to enabled services that
+// drifted back to DHCP or manual DNS while at least one other service is
+// already hijacked. Returns true if any service was updated.
+func (d *handlerDeps) repairPartialHijack() bool {
+	updated, failed, err := d.sysDNS.ApplyMissingLoopback()
+	if err != nil {
+		log.Printf("em-walld: partial hijack check failed: %v", err)
+		return false
+	}
+	if len(failed) > 0 {
+		log.Printf("em-walld: failed to set 127.0.0.1 on service(s): %s", strings.Join(failed, ", "))
+	}
+	if len(updated) > 0 {
+		log.Printf("em-walld: repaired partial DNS hijack on service(s): %s", strings.Join(updated, ", "))
+		flushDNSCache()
+		return true
+	}
+	return false
 }
 
 func (d *handlerDeps) activateSystemDNS(ctx context.Context) error {
@@ -345,6 +365,20 @@ func (d *handlerDeps) restoreSystemDNSBackup(ctx context.Context) error {
 		}
 		if err := d.sysDNS.RestoreAll(snap); err != nil {
 			return fmt.Errorf("restore: %w", err)
+		}
+		// Reset any service created after the backup that still points at 127.0.0.1.
+		if current, err := d.sysDNS.CaptureAll(); err == nil {
+			for svc, ips := range current {
+				if _, inSnap := snap[svc]; inSnap {
+					continue
+				}
+				for _, ip := range ips {
+					if ip == "127.0.0.1" {
+						_ = d.sysDNS.SetServiceDNS(svc, nil)
+						break
+					}
+				}
+			}
 		}
 	} else {
 		services, err := d.sysDNS.ListServices()

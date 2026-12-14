@@ -109,7 +109,20 @@ const uninstallBusy = ref<boolean>(false);
 // The DNS hijack is auto-deactivated by App.Uninstall before the
 // daemon is torn down, so we just show a hint when it's currently on
 // — the user doesn't have to do anything manually.
-const dnsActiveHint = computed(() => sysStatus.value?.active === true);
+const perEntries = computed(() => Object.entries(sysStatus.value?.perService || {}));
+const hijackedCount = computed(() =>
+  perEntries.value.filter(([, ips]) => Array.isArray(ips) && ips.includes('127.0.0.1')).length
+);
+const isPartial = computed(() =>
+  perEntries.value.length > 0 && hijackedCount.value > 0 && hijackedCount.value < perEntries.value.length
+);
+const isAllActive = computed(() =>
+  perEntries.value.length > 0 && hijackedCount.value === perEntries.value.length
+);
+const isAnyActive = computed(() =>
+  hijackedCount.value > 0 || sysStatus.value?.active === true
+);
+const dnsActiveHint = computed(() => isAnyActive.value);
 const confirmRequired = computed(() => purgeData.value ? 'delete everything' : 'uninstall');
 const canUninstall = computed(() =>
   !uninstallBusy.value
@@ -364,9 +377,9 @@ onUnmounted(() => {
             </span>
           </div>
           <span v-if="!statusLoaded" class="skeleton inline" style="width: 4.5em; height: 18px"></span>
-          <span v-else :class="sysStatus?.active ? 'tag tag-route' : 'tag tag-off'">
-            {{ sysStatus?.active ? 'ACTIVE' : 'inactive' }}
-          </span>
+          <span v-else-if="isAllActive" class="tag tag-route">ACTIVE</span>
+          <span v-else-if="isPartial" class="tag tag-warn">PARTIAL ({{ hijackedCount }}/{{ perEntries.length }})</span>
+          <span v-else class="tag tag-off">inactive</span>
         </div>
 
         <span class="muted" style="font-size: 12px">
@@ -404,11 +417,11 @@ onUnmounted(() => {
         </div>
 
         <div class="row" style="margin-top: 8px; gap: 10px">
-          <button class="primary" :disabled="busy || !statusLoaded || sysStatus?.active" @click="activate">
-            <span v-if="busy && !sysStatus?.active" class="spinner"></span>{{ busy && !sysStatus?.active ? 'Activating…' : 'Activate' }}
+          <button class="primary" :disabled="busy || !statusLoaded || isAllActive" @click="activate">
+            <span v-if="busy && !isAllActive" class="spinner"></span>{{ busy && !isAllActive ? 'Activating…' : 'Activate' }}
           </button>
-          <button :disabled="busy || !statusLoaded || !sysStatus?.active" @click="deactivate">
-            <span v-if="busy && sysStatus?.active" class="spinner"></span>{{ busy && sysStatus?.active ? 'Deactivating…' : 'Deactivate' }}
+          <button :disabled="busy || !statusLoaded || !isAnyActive" @click="deactivate">
+            <span v-if="busy && isAllActive" class="spinner"></span>{{ busy && isAllActive ? 'Deactivating…' : 'Deactivate' }}
           </button>
         </div>
       </div>

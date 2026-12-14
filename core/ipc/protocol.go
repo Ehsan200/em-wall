@@ -1234,7 +1234,7 @@ type ImportResult struct {
 type SystemDNSStatus struct {
 	Active            bool                `json:"active"`            // any service has 127.0.0.1
 	Upstream          []string            `json:"upstream"`          // current daemon upstream
-	DetectedResolvers []string            `json:"detectedResolvers"` // what scutil sees (excl. loopback)
+	DetectedResolvers []string            `json:"detectedResolvers"` // what scutil sees (incl. loopback)
 	PerService        map[string][]string `json:"perService"`        // current per-service DNS
 }
 

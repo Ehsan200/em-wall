@@ -129,6 +129,28 @@ resolver #1
 	}
 }
 
+func TestDetectAllResolvers_IncludesLoopback(t *testing.T) {
+	r := newStubRunner()
+	r.on([]string{"scutil", "--dns"}, `
+DNS configuration
+
+resolver #1
+  search domain[0] : home
+  nameserver[0] : 127.0.0.1
+  nameserver[1] : 192.168.1.1
+  nameserver[2] : 127.0.0.1
+`, nil)
+	s := NewSystemDNS(r)
+	got, err := s.DetectAllResolvers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"127.0.0.1", "192.168.1.1"}
+	if !equalSlice(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
 func TestPrimaryInterface(t *testing.T) {
 	r := newStubRunner()
 	r.on([]string{"route", "-n", "get", "default"}, `
@@ -292,6 +314,33 @@ func TestIsActive(t *testing.T) {
 	}
 	if !active {
 		t.Errorf("expected active")
+	}
+}
+
+func TestApplyMissingLoopback(t *testing.T) {
+	r := newStubRunner()
+	r.on([]string{"networksetup", "-listallnetworkservices"},
+		"Header\nHiddify\nWi-Fi\n", nil)
+	r.on([]string{"networksetup", "-getdnsservers", "Hiddify"}, "127.0.0.1\n", nil)
+	r.on([]string{"networksetup", "-getdnsservers", "Wi-Fi"},
+		"There aren't any DNS Servers set on Wi-Fi.\n", nil)
+	r.on([]string{"networksetup", "-setdnsservers", "Wi-Fi", "127.0.0.1"}, "", nil)
+	s := NewSystemDNS(r)
+	updated, failed, err := s.ApplyMissingLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failed) != 0 {
+		t.Errorf("unexpected failures: %v", failed)
+	}
+	if !equalSlice(updated, []string{"Wi-Fi"}) {
+		t.Errorf("updated = %v, want [Wi-Fi]", updated)
+	}
+	// Ensure Hiddify (already 127.0.0.1) was not needlessly touched.
+	for _, call := range r.calls {
+		if len(call) >= 3 && call[1] == "-setdnsservers" && call[2] == "Hiddify" {
+			t.Errorf("unexpected -setdnsservers call for already-hijacked service Hiddify: %v", call)
+		}
 	}
 }
 

@@ -113,6 +113,17 @@ func (s *SystemDNS) SetServiceDNS(service string, servers []string) error {
 // manually-set and DHCP-supplied servers, so it's our best source for
 // auto-populating the daemon's upstream.
 func (s *SystemDNS) DetectResolvers() ([]string, error) {
+	return s.detectResolvers(false)
+}
+
+// DetectAllResolvers returns every resolver `scutil --dns` reports,
+// including loopback (127.0.0.1 / ::1). Used for UI diagnostics so
+// "Kernel sees" reflects whether the hijack is actually visible to macOS.
+func (s *SystemDNS) DetectAllResolvers() ([]string, error) {
+	return s.detectResolvers(true)
+}
+
+func (s *SystemDNS) detectResolvers(includeLoopback bool) ([]string, error) {
 	out, err := s.r.Run("scutil", "--dns")
 	if err != nil {
 		return nil, fmt.Errorf("scutil --dns: %w (%s)", err, string(out))
@@ -122,7 +133,7 @@ func (s *SystemDNS) DetectResolvers() ([]string, error) {
 	var ips []string
 	for _, m := range re.FindAllStringSubmatch(string(out), -1) {
 		ip := m[1]
-		if isLoopback(ip) {
+		if !includeLoopback && isLoopback(ip) {
 			continue
 		}
 		if seen[ip] {
@@ -326,6 +337,48 @@ func (s *SystemDNS) IsActive() (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// serviceHijackState inspects a per-service DNS snapshot and returns
+// whether any service points at 127.0.0.1 and the list of enabled
+// services that do not.
+func serviceHijackState(snap map[string][]string) (anyActive bool, missing []string) {
+	for svc, ips := range snap {
+		hasLoopback := false
+		for _, ip := range ips {
+			if ip == "127.0.0.1" {
+				hasLoopback = true
+				break
+			}
+		}
+		if hasLoopback {
+			anyActive = true
+		} else {
+			missing = append(missing, svc)
+		}
+	}
+	return anyActive, missing
+}
+
+// ApplyMissingLoopback sets 127.0.0.1 on every enabled service that does
+// not currently have it. Returns the names of services updated, any
+// services that failed, and a top-level error only if listing/capturing
+// failed. Used to repair partial hijacks without churning already-set
+// services or needlessly flushing mDNSResponder.
+func (s *SystemDNS) ApplyMissingLoopback() (updated []string, failed []string, err error) {
+	snap, err := s.CaptureAll()
+	if err != nil {
+		return nil, nil, err
+	}
+	_, missing := serviceHijackState(snap)
+	for _, svc := range missing {
+		if setErr := s.SetServiceDNS(svc, []string{"127.0.0.1"}); setErr != nil {
+			failed = append(failed, svc)
+			continue
+		}
+		updated = append(updated, svc)
+	}
+	return updated, failed, nil
 }
 
 // PickUpstream chooses what the daemon should forward to. Order:
