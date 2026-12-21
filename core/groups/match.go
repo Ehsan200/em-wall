@@ -11,7 +11,8 @@ var brandColors = map[string]string{
 	"openai":           "#10a37f", // OpenAI green
 	"google-ai":        "#4285f4", // Google blue
 	"google":           "#ea4335", // Google red
-	"google-media":     "#00832d", // Google Meet green
+	"google-meet":      "#00ac47", // Google Meet green
+	"google-media":     "#00832d", // darker Meet green
 	"microsoft":        "#00a4ef", // Microsoft blue (one of the four logo squares)
 	"apple":            "#d2d2d7", // Apple silver (black brand, lightened for dark bg)
 	"sony":             "#0070d1", // PlayStation blue (Sony's own wordmark is black)

@@ -192,6 +192,7 @@ type proxyForwarder struct {
 	exits   *exitKeys          // which upstreams share a way out; nil = unknown
 	avoid   *siteAvoid         // members that keep failing one site, tried last for it; nil disables
 	live    *liveConns         // open splices, for closing stalled ones after a path change; nil disables
+	meet    *meetWatch         // notes Meet media outside the google-meet group; nil disables
 	logger  *log.Logger
 }
 
@@ -494,6 +495,7 @@ func (pf *proxyForwarder) handle(conn net.Conn, local, remote *net.TCPAddr) {
 			pf.stats.failed(causeNoMapping)
 			return
 		}
+		pf.meet.observe(local.IP, local.Port)
 	}
 
 	target := entry.Hostname
@@ -1172,6 +1174,11 @@ func (pf *proxyForwarder) handleUDP(conn net.Conn, local, remote *net.UDPAddr) {
 	if !ok {
 		pf.logger.Printf("proxytun/udp: no proxy mapping for %s (from %s); dropping", local.IP, remote.IP)
 		return
+	}
+	if target == local.IP.String() {
+		// No DNS name: an IP/CIDR rule sent this flow (lookupIPRule
+		// targets the bare address; FakeIP entries carry a hostname).
+		pf.meet.observe(local.IP, local.Port)
 	}
 	healthKey := udpHealthKey(target, local.Port)
 

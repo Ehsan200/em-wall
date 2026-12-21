@@ -266,6 +266,20 @@ type HealthStatsDTO struct {
 	XrayRestarts    int             `json:"xrayRestarts"`    // of a running process, since daemon start
 	XrayLiveApplies int             `json:"xrayLiveApplies"` // config changes applied without restart
 	ParkedNodes     []ParkedNodeDTO `json:"parkedNodes"`
+
+	// MeetStray lists address ranges Google Meet sent media to that are
+	// outside the google-meet group, over the last 24 hours. Such media
+	// goes through the proxy even with google-meet applied as direct.
+	MeetStray []MeetStrayDTO `json:"meetStray"`
+}
+
+// MeetStrayDTO is one /24 Meet media went to outside the published list.
+type MeetStrayDTO struct {
+	Prefix   string `json:"prefix"` // e.g. "74.125.251.0/24"
+	IP       string `json:"ip"`     // last address seen in it
+	Port     int    `json:"port"`
+	Flows    int    `json:"flows"`
+	LastSeen string `json:"lastSeen"` // RFC3339
 }
 
 // UpstreamHealthDTO is one proxy / xray entry's standing.
@@ -556,6 +570,9 @@ type GroupDTO struct {
 	Category    string   `json:"category"`  // display section, e.g. "AI"/"Developer"; "Custom" for user groups
 	Custom      bool     `json:"custom"`    // true = user-created (editable/deletable)
 	RuleCount   int      `json:"ruleCount"` // how many stored rules match this group's patterns
+	// DefaultAction preselects the apply form's action ("allow" = direct);
+	// "" for the form's own default.
+	DefaultAction string `json:"defaultAction,omitempty"`
 	// MissingPatterns are this group's patterns that no stored rule covers.
 	// Non-empty only when RuleCount > 0 — i.e. the group was applied and then
 	// drifted, typically because an app update added domains to the curated
