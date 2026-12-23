@@ -87,6 +87,8 @@ type upstreamCounts struct {
 	carried int // connections it was chosen for
 	blamed  int // failures attributed to it (see noteUpstreamFailure)
 	noData  int // spliced connections that got nothing back
+	cut     int // streams that broke off mid-way on its side (streamend.go)
+	stalled int // streams the client gave up on, its bytes unanswered
 	setup   setupHist
 }
 
@@ -176,6 +178,22 @@ func (c *connStats) noData(name string) {
 	b.up(name).noData++
 }
 
+// streamEnded counts a suspicious stream ending. The connection stays a
+// success in the totals: this is a measurement, not a verdict.
+func (c *connStats) streamEnded(name, end string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch end {
+	case endCut:
+		c.cur().up(name).cut++
+	case endStalled:
+		c.cur().up(name).stalled++
+	}
+}
+
 func (c *connStats) blamed(name string) {
 	if c == nil {
 		return
@@ -231,6 +249,7 @@ type upstreamSnapshot struct {
 	Raw                     string // proxy-store name (what netprobe keys by)
 	Name                    string // display name (xray entries without the internal prefix)
 	Carried, Blamed, NoData int
+	Cut, Stalled            int
 	SetupP50                int64
 }
 
@@ -268,6 +287,8 @@ func (c *connStats) snapshot() connSnapshot {
 			agg.carried += u.carried
 			agg.blamed += u.blamed
 			agg.noData += u.noData
+			agg.cut += u.cut
+			agg.stalled += u.stalled
 			agg.setup.merge(&u.setup)
 		}
 	}
@@ -281,6 +302,7 @@ func (c *connStats) snapshot() connSnapshot {
 	for name, u := range ups {
 		out.Upstreams = append(out.Upstreams, upstreamSnapshot{
 			Raw: name, Name: displayUpstream(name), Carried: u.carried, Blamed: u.blamed, NoData: u.noData,
+			Cut: u.cut, Stalled: u.stalled,
 			SetupP50: u.setup.quantile(0.5),
 		})
 	}

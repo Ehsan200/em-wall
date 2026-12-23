@@ -585,10 +585,12 @@ func (pf *proxyForwarder) handle(conn net.Conn, local, remote *net.TCPAddr) {
 		Host: entry.Hostname, DestIP: destIP.Unmap(), Port: uint16(local.Port), RuleID: entry.RuleID, Sent: int64(sent),
 	}, conn, upstream)
 	defer untrack()
+	spliceStart := time.Now()
 	res := proxy.SpliceObserved(conn, tracked, proxyTrafficFlushInterval, func(a, b int64) {
 		pf.recordTraffic(entry.Hostname, used, a, b)
 	})
 	atob, btoa := res.AtoB, res.BtoA
+	pf.noteStreamEnd(target, local.Port, used, tracked, res, spliceStart)
 
 	// A connection that sent bytes and heard nothing back is evidence the
 	// chosen upstream cannot carry this destination — the same signal

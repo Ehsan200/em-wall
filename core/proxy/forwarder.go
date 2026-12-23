@@ -1,19 +1,35 @@
 package proxy
 
 import (
+	"errors"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// SpliceTimeout caps half-duplex idle time on a TCP splice. If neither
+// SpliceTimeout caps idle time on a TCP splice. If neither
 // direction has traffic for this long we tear both sides down so a
 // half-closed connection in either direction doesn't leak resources.
 // Set to a value that's friendly to long-lived connections (chat,
 // SSH) but short enough to reclaim dead sockets in a reasonable time.
 const SpliceTimeout = 5 * time.Minute
+
+// spliceState is what the two directions of one splice share.
+type spliceState struct {
+	idle time.Duration // how long both may be quiet
+	last atomic.Int64  // unix nanos of the latest bytes, either direction
+	stop atomic.Bool   // one side broke: stop reading, whatever last says
+}
+
+func (s *spliceState) touch() { s.last.Store(time.Now().UnixNano()) }
+
+// deadline is when the splice counts as idle if nothing more moves.
+func (s *spliceState) deadline() time.Time {
+	return time.Unix(0, s.last.Load()).Add(s.idle)
+}
 
 // Splice copies bytes between two TCP-like conns in both directions
 // until one side returns EOF or errors. Returns after both directions
@@ -58,10 +74,24 @@ type SpliceResult struct {
 	// downlink open after the client's FIN), so the total splice time says
 	// nothing about when the client gave up.
 	FirstEnd time.Duration
+	// EndedByA and FirstErr say whose connection ended the splice, and how
+	// (nil = clean EOF). Unlike AFirst, a failed write is put on the side
+	// that refused it: a client that reset shows up as a failed b→a copy.
+	EndedByA bool
+	FirstErr error
 }
 
+// spliceWriteErr marks a copy that ended because its destination failed.
+type spliceWriteErr struct{ error }
+
+func (e spliceWriteErr) Unwrap() error { return e.error }
+
 // SpliceObserved is SpliceCounted that also reports which side ended first.
-func SpliceObserved(a, b net.Conn, flushInterval time.Duration, onFlush func(atob, btoa int64)) (res SpliceResult) {
+func SpliceObserved(a, b net.Conn, flushInterval time.Duration, onFlush func(atob, btoa int64)) SpliceResult {
+	return spliceObserved(a, b, SpliceTimeout, flushInterval, onFlush)
+}
+
+func spliceObserved(a, b net.Conn, idle, flushInterval time.Duration, onFlush func(atob, btoa int64)) (res SpliceResult) {
 	var atob, btoa int64
 	var err error
 	start := time.Now()
@@ -76,13 +106,15 @@ func SpliceObserved(a, b net.Conn, flushInterval time.Duration, onFlush func(ato
 	// Live per-direction counters. Updated on every write inside idleCopy
 	// so the flusher can sample mid-stream.
 	var aToB, bToA atomic.Int64
+	st := &spliceState{idle: idle}
+	st.touch()
 
 	go func() {
-		n, e := copyAndCloseWrite(b, a, &aToB)
+		n, e := copyAndCloseWrite(b, a, &aToB, st)
 		done <- result{0, n, e}
 	}()
 	go func() {
-		n, e := copyAndCloseWrite(a, b, &bToA)
+		n, e := copyAndCloseWrite(a, b, &bToA, st)
 		done <- result{1, n, e}
 	}()
 
@@ -118,6 +150,10 @@ func SpliceObserved(a, b net.Conn, flushInterval time.Duration, onFlush func(ato
 		if i == 0 {
 			res.AFirst = r.dir == 0
 			res.FirstEnd = time.Since(start)
+			var werr spliceWriteErr
+			onWrite := errors.As(r.err, &werr)
+			res.EndedByA = (r.dir == 0) != onWrite
+			res.FirstErr = r.err
 		}
 		if r.dir == 0 {
 			atob = r.n
@@ -127,6 +163,8 @@ func SpliceObserved(a, b net.Conn, flushInterval time.Duration, onFlush func(ato
 		if err == nil && r.err != nil && r.err != io.EOF {
 			err = r.err
 			// Hard error: unblock the still-running direction immediately.
+			// stop goes first, so a copy re-arming its deadline sees it.
+			st.stop.Store(true)
 			_ = a.SetReadDeadline(time.Now())
 			_ = b.SetReadDeadline(time.Now())
 		}
@@ -147,8 +185,8 @@ func SpliceObserved(a, b net.Conn, flushInterval time.Duration, onFlush func(ato
 // half-closes the write side of dst so the peer sees a clean FIN. Falls
 // back to a write-deadline poke if the conn doesn't expose CloseWrite
 // (e.g. a TLS wrapper).
-func copyAndCloseWrite(dst, src net.Conn, counter *atomic.Int64) (int64, error) {
-	n, err := idleCopy(dst, src, counter)
+func copyAndCloseWrite(dst, src net.Conn, counter *atomic.Int64, st *spliceState) (int64, error) {
+	n, err := idleCopy(dst, src, counter, st)
 	if cw, ok := dst.(interface{ CloseWrite() error }); ok {
 		_ = cw.CloseWrite()
 	} else {
@@ -165,21 +203,25 @@ var spliceBufs = sync.Pool{New: func() any {
 	return &b
 }}
 
-// idleCopy copies src -> dst, resetting a SpliceTimeout read deadline on
-// src before each read so a stalled or half-open connection can't block
-// the goroutine forever. A clean EOF returns nil; an idle expiry returns
-// the timeout error.
-func idleCopy(dst, src net.Conn, counter *atomic.Int64) (int64, error) {
+// idleCopy copies src -> dst until src ends or the whole splice has been
+// idle for st.idle. A quiet src alone is no reason to stop: a client
+// waiting on a long response sends nothing while it streams in. A clean EOF
+// returns nil; an idle expiry returns the timeout error.
+func idleCopy(dst, src net.Conn, counter *atomic.Int64, st *spliceState) (int64, error) {
 	var total int64
 	bp := spliceBufs.Get().(*[]byte)
 	defer spliceBufs.Put(bp)
 	buf := *bp
 	for {
-		_ = src.SetReadDeadline(time.Now().Add(SpliceTimeout))
+		_ = src.SetReadDeadline(st.deadline())
+		if st.stop.Load() {
+			return total, os.ErrDeadlineExceeded
+		}
 		n, rerr := src.Read(buf)
 		if n > 0 {
+			st.touch()
 			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return total, werr
+				return total, spliceWriteErr{werr}
 			}
 			total += int64(n)
 			if counter != nil {
@@ -189,6 +231,10 @@ func idleCopy(dst, src net.Conn, counter *atomic.Int64) (int64, error) {
 		if rerr != nil {
 			if rerr == io.EOF {
 				return total, nil
+			}
+			var ne net.Error
+			if errors.As(rerr, &ne) && ne.Timeout() && !st.stop.Load() && time.Now().Before(st.deadline()) {
+				continue // the other direction moved bytes meanwhile
 			}
 			return total, rerr
 		}

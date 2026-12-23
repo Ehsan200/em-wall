@@ -72,6 +72,7 @@ func (d *handlerDeps) healthStats(ctx context.Context) ipc.HealthStatsDTO {
 	for _, u := range snap.Upstreams {
 		r := row(u.Raw)
 		r.Connections, r.Blamed, r.NoData, r.SetupP50Ms = u.Carried, u.Blamed, u.NoData, u.SetupP50
+		r.Cut, r.Stalled = u.Cut, u.Stalled
 	}
 	if d.latency != nil {
 		for _, h := range d.latency.Snapshot() {

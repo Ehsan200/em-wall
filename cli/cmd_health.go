@@ -79,9 +79,9 @@ func (a *app) cmdHealth(args []string) int {
 				rtt = strconv.FormatInt(u.RTTMs, 10) + "ms"
 			}
 			ur = append(ur, []string{u.Name, strconv.Itoa(u.Connections), strconv.Itoa(u.Blamed),
-				strconv.Itoa(u.NoData), setupMs(u.SetupP50Ms), rtt, state})
+				strconv.Itoa(u.NoData), strconv.Itoa(u.Cut), strconv.Itoa(u.Stalled), setupMs(u.SetupP50Ms), rtt, state})
 		}
-		a.table([]string{"UPSTREAM", "CARRIED", "BLAMED", "NO-REPLY", "SETUP-P50", "RTT", "STATE"}, ur)
+		a.table([]string{"UPSTREAM", "CARRIED", "BLAMED", "NO-REPLY", "CUT", "STALLED", "SETUP-P50", "RTT", "STATE"}, ur)
 	}
 	if len(h.ParkedNodes) > 0 {
 		fmt.Fprintln(a.out)

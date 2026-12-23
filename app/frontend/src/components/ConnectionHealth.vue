@@ -54,7 +54,7 @@ const udpSilentPct = computed(() => {
 });
 
 const upstreams = computed(() => (stats.value?.upstreams ?? []).filter(u =>
-  u.connections > 0 || u.blamed > 0 || u.breakerOpen || u.suspect || u.rttMs > 0));
+  u.connections > 0 || u.blamed > 0 || u.cut > 0 || u.stalled > 0 || u.breakerOpen || u.suspect || u.rttMs > 0));
 
 function ms(v: number): string {
   if (v < 0) return '—';
@@ -153,6 +153,8 @@ onUnmounted(() => stopPoll?.());
           <th class="num">Carried</th>
           <th class="num">Blamed</th>
           <th class="num">No reply</th>
+          <th class="num" title="Suspected: the stream broke off mid-way on the upstream's side">Cut</th>
+          <th class="num" title="Suspected: the app gave up after waiting 10 s or more for a reply">Stalled</th>
           <th class="num">Setup p50</th>
           <th class="num">Probe RTT</th>
           <th>State</th>
@@ -164,6 +166,8 @@ onUnmounted(() => stopPoll?.());
           <td class="num">{{ u.connections }}</td>
           <td class="num" :class="{ warn: u.blamed > 0 }">{{ u.blamed }}</td>
           <td class="num" :class="{ warn: u.noData > 0 }">{{ u.noData }}</td>
+          <td class="num" :class="{ warn: u.cut > 0 }">{{ u.cut ?? 0 }}</td>
+          <td class="num" :class="{ warn: u.stalled > 0 }">{{ u.stalled ?? 0 }}</td>
           <td class="num muted">{{ ms(u.setupP50Ms) }}</td>
           <td class="num muted">{{ u.rttMs > 0 ? `${u.rttMs} ms` : '—' }}</td>
           <td>

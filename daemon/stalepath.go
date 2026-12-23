@@ -85,6 +85,9 @@ type trackedConn struct {
 	// up/down count bytes written (client → upstream) and read back. The
 	// only per-packet cost the map adds: one atomic add per Read/Write.
 	up, down atomic.Int64
+	// tail remembers how the downstream ended (streamend.go). Touched only
+	// by the goroutine reading the upstream; read once the splice is over.
+	tail streamTail
 	// rate is the sampled window, touched only under liveConns.mu.
 	rate rateWindow
 }
@@ -113,6 +116,7 @@ func (t *trackedConn) Read(p []byte) (int, error) {
 	n, err := t.Conn.Read(p)
 	if n > 0 {
 		t.down.Add(int64(n))
+		t.tail.add(p[:n])
 		t.since.Store(0)
 	}
 	return n, err

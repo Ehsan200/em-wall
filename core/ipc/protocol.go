@@ -274,6 +274,8 @@ type UpstreamHealthDTO struct {
 	Connections int     `json:"connections"` // chosen to carry, in the window
 	Blamed      int     `json:"blamed"`      // failures attributed to it
 	NoData      int     `json:"noData"`
+	Cut         int     `json:"cut"`     // streams that broke off mid-way on its side (suspected)
+	Stalled     int     `json:"stalled"` // streams the client gave up on while waiting for a reply
 	SetupP50Ms  int64   `json:"setupP50Ms"`
 	BreakerOpen bool    `json:"breakerOpen"`
 	Suspect     bool    `json:"suspect"`     // down right now; back on its next success
