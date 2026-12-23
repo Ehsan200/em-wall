@@ -35,6 +35,17 @@ func TestKnownGroups_PatternsLookValid(t *testing.T) {
 	}
 }
 
+func TestKnownGroups_DefaultActionIsValid(t *testing.T) {
+	for _, g := range KnownGroups() {
+		switch g.DefaultAction {
+		case "", "block", "allow":
+		default:
+			// "route" needs a binding the group can't know.
+			t.Errorf("group %q: DefaultAction %q must be empty, block or allow", g.Key, g.DefaultAction)
+		}
+	}
+}
+
 func TestFindByKey(t *testing.T) {
 	g := FindByKey("anthropic")
 	if g == nil {

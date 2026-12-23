@@ -66,8 +66,12 @@ const emit = defineEmits<{ (e: 'changed'): void; (e: 'request-handled'): void }>
 // Set by the Suggestions page: open this group's apply form (optionally
 // preset). seq changes on every request so the same group can be reopened.
 const props = defineProps<{
-  openRequest?: { seq: number; key: string; preset: { action: 'block' | 'route'; iface: string } | null } | null;
+  openRequest?: { seq: number; key: string; preset: { action: RuleAction; iface: string } | null } | null;
 }>();
+
+// allow is shown as "direct": the traffic leaves on the default route,
+// overriding a broader block or a routed range around it.
+type RuleAction = 'block' | 'route' | 'allow';
 
 const rules = ref<ipc.RuleDTO[]>([]);
 const interfaces = ref<ipc.InterfaceDTO[]>([]);
@@ -154,14 +158,14 @@ async function checkExitIP(r: ipc.RuleDTO) {
   }
 }
 
-// Auto-fetch exit IPs for every non-block rule that doesn't already have
+// Auto-fetch exit IPs for every routed rule that doesn't already have
 // a result, with a small concurrency cap so the daemon isn't slammed and
 // rows fill in progressively. Called after each rules refresh; rules
 // already probed (or in flight) are skipped, so it's cheap to re-run.
 const EXIT_IP_CONCURRENCY = 4;
 async function autoFetchExitIPs() {
   const pending = rules.value.filter(
-    r => r.action !== 'block' && !exitInfo.value[r.id] && !exitLoading.value[r.id],
+    r => r.action === 'route' && !exitInfo.value[r.id] && !exitLoading.value[r.id],
   );
   if (pending.length === 0) return;
   let i = 0;
@@ -514,7 +518,7 @@ async function confirmDeleteGroupNow(g: ipc.GroupDTO) {
 // picker UI can be reused.
 const groupApply = ref<{
   key: string;
-  action: 'block' | 'route';
+  action: RuleAction;
   binding: 'iface' | 'proxy' | 'xray' | 'set' | 'sub';
   iface: string;
   proxies: string[];
@@ -526,10 +530,10 @@ const groupApply = ref<{
 
 // preset preselects the action and binding (a suggestion's "Use same
 // set" passes the interface the overlapping group's rules already use).
-function openGroupForm(g: ipc.GroupDTO, preset?: { action: 'block' | 'route'; iface: string } | null) {
+function openGroupForm(g: ipc.GroupDTO, preset?: { action: RuleAction; iface: string } | null) {
   groupApply.value = {
     key: g.key,
-    action: 'block',
+    action: (g.defaultAction as RuleAction) || 'block',
     binding: 'iface',
     iface: '',
     proxies: [],
@@ -580,7 +584,7 @@ function groupInterfaceField(): string {
 function groupApplyValid(): boolean {
   const g = groupApply.value;
   if (!g) return false;
-  if (g.action === 'block') return true;
+  if (g.action !== 'route') return true;
   if (g.binding === 'iface') return !!g.iface;
   if (g.binding === 'proxy') return g.proxies.length > 0;
   if (g.binding === 'xray') return g.xrays.length > 0;
@@ -743,15 +747,16 @@ async function syncAllGroups() {
 }
 
 // Action model:
-//   block — return NXDOMAIN
-//   route — let through and pin the resolved IPs to a binding
-//
-// allow exists in the daemon for "explicit pass-through that
-// overrides a broader block" but is not exposed in the UI — the
-// implicit default for unmatched domains is already "allow".
+//   block  — return NXDOMAIN
+//   route  — let through and pin the resolved IPs to a binding
+//   direct — the daemon's "allow": leave on the default route. Unmatched
+//            traffic already does, so it matters only as an exception
+//            inside a broader rule: a domain under a blocked wildcard, or
+//            an IP range inside a routed one (e.g. Meet media inside
+//            Google's ranges), which the daemon then cuts out of the route.
 const draft = ref({
   pattern: '',
-  action: 'block' as 'block' | 'route',
+  action: 'block' as RuleAction,
   // Only meaningful when action === 'route':
   binding: 'iface' as 'iface' | 'proxy' | 'xray' | 'set' | 'sub',
   iface: '',
@@ -782,7 +787,7 @@ function draftInterfaceField(): string {
 
 function draftIsValid(): boolean {
   if (!draft.value.pattern.trim()) return false;
-  if (draft.value.action === 'block') return true;
+  if (draft.value.action !== 'route') return true;
   // route requires a non-empty binding
   if (draft.value.binding === 'iface') return !!draft.value.iface;
   if (draft.value.binding === 'proxy') return draft.value.proxies.length > 0;
@@ -865,7 +870,7 @@ function toggleSection(rs: ipc.RuleDTO[]) {
 
 // Editor panel state, mirroring `draft` minus pattern/enabled.
 type BulkState = {
-  action: 'block' | 'route';
+  action: RuleAction;
   binding: 'iface' | 'proxy' | 'xray' | 'set' | 'sub';
   iface: string;
   proxies: string[];
@@ -917,7 +922,7 @@ function bulkInterfaceField(): string {
 function bulkIsValid(): boolean {
   const b = bulk.value;
   if (!b) return false;
-  if (b.action === 'block') return true;
+  if (b.action !== 'route') return true;
   if (b.binding === 'iface') return !!b.iface;
   if (b.binding === 'proxy') return b.proxies.length > 0;
   if (b.binding === 'xray') return b.xrays.length > 0;
@@ -1092,7 +1097,7 @@ const selectedEnabledCount = computed(() => selectedRules.value.filter(r => r.en
 type EditState = {
   id: number;
   pattern: string;
-  action: 'block' | 'route';
+  action: RuleAction;
   binding: 'iface' | 'proxy' | 'xray' | 'set' | 'sub';
   iface: string;
   proxies: string[];
@@ -1132,11 +1137,10 @@ function beginEdit(r: ipc.RuleDTO) {
     binding = 'iface';
     iface = r.interface;
   }
-  // Legacy `allow` rows (pre-action-model split) collapse to `route`
-  // when they had an interface, otherwise to `block` for editing.
-  const action: 'block' | 'route' = r.action === 'route' ? 'route'
-    : (r.action === 'allow' && r.interface) ? 'route'
-    : (r.action === 'block') ? 'block'
+  // Legacy `allow` rows with an interface (pre-action-model split) edit
+  // as `route`; an `allow` without one is a direct rule and stays one.
+  const action: RuleAction = r.action === 'route' ? 'route'
+    : r.action === 'allow' ? (r.interface ? 'route' : 'allow')
     : 'block';
   editing.value = {
     id: r.id,
@@ -1168,7 +1172,7 @@ function editingInterfaceField(): string {
 function editingIsValid(): boolean {
   const e = editing.value;
   if (!e || !e.pattern.trim()) return false;
-  if (e.action === 'block') return true;
+  if (e.action !== 'route') return true;
   if (e.binding === 'iface') return !!e.iface;
   if (e.binding === 'proxy') return e.proxies.length > 0;
   if (e.binding === 'xray') return e.xrays.length > 0;
@@ -1371,6 +1375,7 @@ function setByName(name: string): XraySetRow | undefined {
 const ACTION_OPTIONS = [
   { value: 'block', label: 'block' },
   { value: 'route', label: 'route' },
+  { value: 'allow', label: 'direct' },
 ];
 const ifaceOptions = computed(() =>
   interfaces.value.map(i => ({ value: i.name, label: ifaceLabel(i), hint: `mtu ${i.mtu}` })),
@@ -2056,8 +2061,8 @@ onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); if (undoTimer) window.cl
               </td>
               <td><code>{{ r.pattern }}</code></td>
               <td>
-                <span :class="['tag', r.action === 'block' ? 'tag-block' : 'tag-route']">
-                  {{ r.action }}
+                <span :class="['tag', r.action === 'block' ? 'tag-block' : r.action === 'allow' && !r.interface ? 'tag-allow' : 'tag-route']">
+                  {{ r.action === 'allow' && !r.interface ? 'direct' : r.action }}
                 </span>
                 <span v-if="r.action === 'route' && bindingDown(r.interface)"
                       class="tag tag-block" style="margin-left: 6px"

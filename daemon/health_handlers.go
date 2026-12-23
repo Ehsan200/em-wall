@@ -54,6 +54,7 @@ func (d *handlerDeps) healthStats(ctx context.Context) ipc.HealthStatsDTO {
 		UDPSilent:     snap.UDPSilent,
 		Upstreams:     []ipc.UpstreamHealthDTO{},
 		ParkedNodes:   []ipc.ParkedNodeDTO{},
+		MeetStray:     d.meetWatch.snapshot(),
 	}
 
 	// Join connection outcomes with the breaker/probe view, so an upstream

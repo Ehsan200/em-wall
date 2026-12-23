@@ -91,6 +91,15 @@ func (a *app) cmdHealth(args []string) int {
 		}
 		a.table([]string{"PARKED NODE", "TRIAL AT"}, pr)
 	}
+	if len(h.MeetStray) > 0 {
+		fmt.Fprintln(a.out)
+		fmt.Fprintln(a.out, "Google Meet media outside the google-meet group (goes through the proxy; add the range to your direct rules if calls are slow):")
+		var mr [][]string
+		for _, m := range h.MeetStray {
+			mr = append(mr, []string{m.Prefix, m.IP + ":" + strconv.Itoa(m.Port), strconv.Itoa(m.Flows), m.LastSeen})
+		}
+		a.table([]string{"RANGE", "LAST ADDRESS", "FLOWS", "LAST SEEN"}, mr)
+	}
 	return exitOK
 }
 

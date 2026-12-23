@@ -193,8 +193,10 @@ func main() {
 	if proxyTunnel != nil {
 		defer proxyTunnel.Stop()
 	}
+	meetWatch := newMeetWatch(log.Printf)
 	if proxyFwd != nil {
 		proxyFwd.live = liveConns
+		proxyFwd.meet = meetWatch
 	}
 
 	pf := pfctl.New(nil)
@@ -254,6 +256,7 @@ func main() {
 		dnsServer:     dnsServer,
 		latency:       proxyLatency,
 		connHealth:    connHealth,
+		meetWatch:     meetWatch,
 		proxyTun:      proxyTunName,
 		listenAddr:    *listenAddr,
 		upstream:      joinCSV(upstreams),
@@ -770,6 +773,7 @@ type handlerDeps struct {
 	dnsServer  *dnsproxy.Server
 	latency    *netprobe.LatencyTracker // ranks multi-binding exit-IP probe order
 	connHealth *connStats               // proxied-connection health window; nil-safe
+	meetWatch  *meetWatch               // Meet media outside the google-meet group; nil-safe
 	geoDB      *geo.DB                  // geosite/geoip/mmdb readers; never nil once wired
 	proxyTun   string                   // daemon-owned utun name; "" if proxy routing is disabled
 	listenAddr string

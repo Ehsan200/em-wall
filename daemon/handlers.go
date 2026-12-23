@@ -23,14 +23,17 @@ import (
 	"github.com/ehsan/em-wall/core/xray"
 )
 
-// reconcileIPRoutes installs a kernel route for every enabled IP/CIDR
-// route rule so its destination traffic is pinned to the right egress.
+// reconcileIPRoutes makes the kernel's static routes match the enabled
+// IP/CIDR route rules, so each destination is pinned to the right egress.
 // proxy:/xray: rules route to the daemon's utun (the netstack handler then
 // dials the chosen upstream); a literal-interface rule routes straight to
-// that interface. Idempotent — already-present routes are a no-op — so it's
-// safe to call after every rule change. Routes for removed/retargeted rules
-// are dropped by the RemoveByRule calls the CRUD handlers already make.
-// Best-effort: a single route failure is logged, not fatal.
+// that interface. An allow rule nested in a routed range is a direct
+// exception, so the range is installed with the exception cut out
+// (rules.RoutePlan); without that the exception's packets would still land
+// in the utun and be dropped there. It is a full sync: routes no rule wants
+// any more, including pieces of a range whose exceptions changed, are
+// removed. Safe to call after every rule change. Best-effort: a single route
+// failure is logged, not fatal.
 func (d *handlerDeps) reconcileIPRoutes(ctx context.Context) {
 	if d.router == nil || d.routesOff() {
 		return
@@ -45,8 +48,11 @@ func (d *handlerDeps) reconcileIPRoutes(ctx context.Context) {
 	// otherwise a set-bound IP/CIDR rule would try to route via the
 	// literal string "xrayset:NAME".
 	rs = d.expandRuleIfaces(ctx, rs)
+	plan := rules.RoutePlan(rs)
+	var want []routing.StaticRoute
 	for _, r := range rs {
-		if r.Action != rules.ActionRoute || !r.Enabled || !rules.IsIPRule(r.Pattern) {
+		pieces, ok := plan[r.ID]
+		if !ok {
 			continue
 		}
 		iface := r.Interface
@@ -59,9 +65,12 @@ func (d *handlerDeps) reconcileIPRoutes(ctx context.Context) {
 		if iface == "" {
 			continue
 		}
-		if err := d.router.InstallStatic(ctx, r.Pattern, iface, r.ID); err != nil {
-			log.Printf("em-walld: install IP route %s via %s failed: %v", r.Pattern, iface, err)
+		for _, p := range pieces {
+			want = append(want, routing.StaticRoute{Dest: p.Dest, Iface: iface, RuleID: r.ID})
 		}
+	}
+	if err := d.router.SyncStatic(ctx, want); err != nil {
+		log.Printf("em-walld: reconcile IP routes: %v", err)
 	}
 }
 
@@ -388,6 +397,9 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 			return nil, err
 		}
 		_ = d.engine.Reload(ctx)
+		// Deleting a direct exception must close its hole in the range
+		// around it, or that traffic keeps leaving direct.
+		d.reconcileIPRoutes(ctx)
 		return map[string]any{"ok": true}, nil
 	})
 
@@ -580,6 +592,7 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 				MissingPatterns: ignored.filter(g.Key, missingGroupPatterns(pats, allRules)),
 				IgnoredPatterns: ignored.list(g.Key),
 				UsedBy:          usedByOrNil(pats, self),
+				DefaultAction:   g.DefaultAction,
 			})
 		}
 		// Append user-created groups after the curated registry.
@@ -726,6 +739,7 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 			deleted = append(deleted, id)
 		}
 		_ = d.engine.Reload(ctx)
+		d.reconcileIPRoutes(ctx) // same reason as MethodRulesDelete
 		return ipc.GroupsBulkResult{Affected: len(deleted), RuleIDs: deleted}, nil
 	})
 
@@ -767,6 +781,9 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 			touched = append(touched, r.ID)
 		}
 		_ = d.engine.Reload(ctx)
+		// Enabling installs a group's IP routes; toggling direct
+		// exceptions opens or closes their holes.
+		d.reconcileIPRoutes(ctx)
 		return ipc.GroupsBulkResult{Affected: len(touched), RuleIDs: touched}, nil
 	})
 

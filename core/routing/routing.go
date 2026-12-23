@@ -131,18 +131,9 @@ func (m *Manager) InstallStatic(ctx context.Context, dest, iface string, ruleID 
 	if iface == "" {
 		return fmt.Errorf("routing: empty interface")
 	}
-	ip, ipnet, err := parseDest(dest)
+	dest, isNet, isV4, err := canonicalDest(dest)
 	if err != nil {
 		return err
-	}
-	isNet := ipnet != nil
-	isV4 := ip.To4() != nil
-	// Canonicalize: a CIDR with host bits set (1.2.3.4/24) becomes its
-	// network (1.2.3.0/24) so `route` accepts it and the key is stable.
-	if isNet {
-		dest = ipnet.String()
-	} else {
-		dest = ip.String()
 	}
 
 	m.mu.Lock()
@@ -179,6 +170,68 @@ func (m *Manager) InstallStatic(ctx context.Context, dest, iface string, ruleID 
 	}
 	m.mu.Unlock()
 	return nil
+}
+
+// canonicalDest is the key InstallStatic tracks dest under: a CIDR with
+// host bits set (1.2.3.4/24) becomes its network (1.2.3.0/24) so `route`
+// accepts it and the key is stable; a bare address stays a host.
+func canonicalDest(dest string) (key string, isNet, isV4 bool, err error) {
+	ip, ipnet, err := parseDest(dest)
+	if err != nil {
+		return "", false, false, err
+	}
+	isNet = ipnet != nil
+	isV4 = ip.To4() != nil
+	if isNet {
+		return ipnet.String(), true, isV4, nil
+	}
+	return ip.String(), false, isV4, nil
+}
+
+// StaticRoute is one route SyncStatic should hold.
+type StaticRoute struct {
+	Dest   string // bare IP (host route) or CIDR (network route)
+	Iface  string
+	RuleID int64
+}
+
+// SyncStatic makes the static routes exactly want: each is installed (or
+// moved to its interface), then every static route not in want is removed.
+// Installing first means a route being split into pieces never has a gap:
+// the pieces are more specific than the old route, so they take over before
+// it goes, and only the carved-out hole changes path. TTL routes from the
+// DNS path are never touched. Errors are per route and don't stop the rest;
+// the first is returned.
+func (m *Manager) SyncStatic(ctx context.Context, want []StaticRoute) error {
+	keep := make(map[string]bool, len(want))
+	var firstErr error
+	for _, w := range want {
+		key, _, _, err := canonicalDest(w.Dest)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		keep[key] = true
+		if err := m.InstallStatic(ctx, w.Dest, w.Iface, w.RuleID); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	m.mu.Lock()
+	var stale []string
+	for key, e := range m.routes {
+		if e.static && !keep[key] {
+			stale = append(stale, key)
+		}
+	}
+	m.mu.Unlock()
+	for _, key := range stale {
+		if err := m.Remove(ctx, key); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // parseDest interprets dest as either a bare IP (ipnet nil) or a CIDR

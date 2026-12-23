@@ -196,6 +196,20 @@ onUnmounted(() => stopPoll?.());
         </span>
       </div>
     </div>
+
+    <div v-if="stats?.meetStray?.length" class="parked meet-stray">
+      <span class="label">Google Meet media outside the Meet group</span>
+      <span class="muted">
+        Google sent call media to these ranges, which aren't in "Google Meet media (direct)", so it
+        went through the proxy. If calls are slow, add the range as a direct rule.
+      </span>
+      <div class="parked-list">
+        <span v-for="m in stats.meetStray" :key="m.prefix" class="pill"
+              :title="`last: ${m.ip}:${m.port} · ${m.flows} flow(s) in the last 24 h`">
+          <code>{{ m.prefix }}</code> <span class="muted">· {{ m.flows }}× · {{ fmtTime(m.lastSeen, { hour: '2-digit', minute: '2-digit' }) }}</span>
+        </span>
+      </div>
+    </div>
   </section>
 </template>
 
@@ -251,6 +265,7 @@ onUnmounted(() => stopPoll?.());
 }
 .parked { margin: 10px 0 0; }
 .parked-list { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.meet-stray .label { color: var(--warn); }
 .cause strong { font-variant-numeric: tabular-nums; }
 .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pill {
