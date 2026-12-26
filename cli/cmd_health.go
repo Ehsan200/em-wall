@@ -91,6 +91,17 @@ func (a *app) cmdHealth(args []string) int {
 		}
 		a.table([]string{"PARKED NODE", "TRIAL AT"}, pr)
 	}
+	if len(h.CallStray) > 0 {
+		fmt.Fprintln(a.out)
+		fmt.Fprintln(a.out, "Call media through the proxy (it should leave direct; calls through a proxy without UDP lag):")
+		var cr [][]string
+		for _, c := range h.CallStray {
+			cr = append(cr, []string{callServiceName(c.Service), c.Dest, c.Addr, strconv.Itoa(c.Flows), c.LastSeen})
+		}
+		a.table([]string{"SERVICE", "DESTINATION", "LAST ADDRESS", "FLOWS", "LAST SEEN"}, cr)
+		fmt.Fprintln(a.out, "  Google Meet: the range is outside the google-meet group; add it as a direct rule.")
+		fmt.Fprintln(a.out, "  Microsoft Teams: a rule still routes it; apply teams-media as direct, or switch that rule to direct.")
+	}
 	return exitOK
 }
 
@@ -111,4 +122,14 @@ func setupMs(v int64) string {
 	default:
 		return "≤" + strconv.FormatInt(v, 10) + "ms"
 	}
+}
+
+func callServiceName(s string) string {
+	switch s {
+	case "meet":
+		return "Google Meet"
+	case "teams":
+		return "Microsoft Teams"
+	}
+	return s
 }

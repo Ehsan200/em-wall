@@ -168,6 +168,10 @@ func TestHealth(t *testing.T) {
 				SetupP50Ms: 750, SetupP95Ms: 3000, XrayRestarts: 0, XrayLiveApplies: 4,
 				Upstreams:   []ipc.UpstreamHealthDTO{{Name: "nyc-direct", Connections: 120, Blamed: 2, SetupP50Ms: 500, RTTMs: 310}},
 				ParkedNodes: []ipc.ParkedNodeDTO{{Name: "nap/usa-1", Until: "2026-09-23T12:00:00Z"}},
+				CallStray: []ipc.CallStrayDTO{
+					{Service: "meet", Dest: "74.125.251.0/24", Addr: "74.125.251.9:19305", Flows: 3, LastSeen: "2026-12-21T10:00:00Z"},
+					{Service: "teams", Dest: "worldaz.relay.teams.microsoft.com", Addr: "worldaz.relay.teams.microsoft.com:3478", Flows: 1, LastSeen: "2026-12-21T10:01:00Z"},
+				},
 			}, nil
 		},
 	})
@@ -175,7 +179,7 @@ func TestHealth(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("exit = %d", code)
 	}
-	for _, want := range []string{"10 (5.0%)", "no-upstream", "≤750ms / ≤3000ms", "0 / 4", "nyc-direct", "310ms", "nap/usa-1"} {
+	for _, want := range []string{"10 (5.0%)", "no-upstream", "≤750ms / ≤3000ms", "0 / 4", "nyc-direct", "310ms", "nap/usa-1", "Google Meet", "74.125.251.0/24", "74.125.251.9:19305", "Microsoft Teams", "worldaz.relay.teams.microsoft.com:3478"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("health output missing %q:\n%s", want, out)
 		}

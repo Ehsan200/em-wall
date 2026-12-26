@@ -192,6 +192,7 @@ type proxyForwarder struct {
 	exits   *exitKeys          // which upstreams share a way out; nil = unknown
 	avoid   *siteAvoid         // members that keep failing one site, tried last for it; nil disables
 	live    *liveConns         // open splices, for closing stalled ones after a path change; nil disables
+	calls   *callWatch         // notes call media that went through the proxy; nil disables
 	logger  *log.Logger
 }
 
@@ -500,6 +501,7 @@ func (pf *proxyForwarder) handle(conn net.Conn, local, remote *net.TCPAddr) {
 	if target == "" {
 		target = local.IP.String()
 	}
+	pf.calls.observe(local.IP, target, local.Port)
 
 	healthKey := tcpHealthKey(target, local.Port)
 
@@ -1175,6 +1177,7 @@ func (pf *proxyForwarder) handleUDP(conn net.Conn, local, remote *net.UDPAddr) {
 		pf.logger.Printf("proxytun/udp: no proxy mapping for %s (from %s); dropping", local.IP, remote.IP)
 		return
 	}
+	pf.calls.observe(local.IP, target, local.Port)
 	healthKey := udpHealthKey(target, local.Port)
 
 	dctx, cancel := context.WithTimeout(context.Background(), proxyConnectDeadline)

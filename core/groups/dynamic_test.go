@@ -197,3 +197,64 @@ func TestGoogleMedia_SeedCoversMeetMediaIPs(t *testing.T) {
 		t.Error("google-media must not cover Google Public DNS")
 	}
 }
+
+// google-meet is applied as direct inside google-media's routed ranges. Each
+// of its ranges must sit inside google-media's seed, or the direct rule
+// carves nothing and the range was never proxied to begin with.
+func TestGoogleMeet_RangesSitInsideGoogleMedia(t *testing.T) {
+	meet, media := FindByKey("google-meet"), FindByKey("google-media")
+	if meet == nil || media == nil {
+		t.Fatal("google-meet or google-media group missing")
+	}
+	if meet.Dynamic != nil {
+		t.Fatal("google-meet must be a fixed list: Google publishes no feed for it")
+	}
+	if meet.DefaultAction != "allow" {
+		t.Errorf("google-meet exists to be applied as direct, DefaultAction = %q", meet.DefaultAction)
+	}
+	for _, p := range meet.Patterns {
+		ip, n, err := net.ParseCIDR(p)
+		if err != nil || ip.To4() == nil {
+			t.Fatalf("pattern %q must be an IPv4 CIDR", p)
+		}
+		inside := false
+		for _, m := range media.Patterns {
+			_, mn, _ := net.ParseCIDR(m)
+			mOnes, _ := mn.Mask.Size()
+			ones, _ := n.Mask.Size()
+			inside = inside || (mn.Contains(n.IP) && ones > mOnes)
+		}
+		if !inside {
+			t.Errorf("%s is not strictly inside a google-media seed range", p)
+		}
+	}
+	// Meet media addresses seen in practice.
+	for _, ip := range []string{"74.125.250.129", "74.125.250.253", "142.250.82.217", "142.250.82.208", "74.125.247.128"} {
+		covered := false
+		for _, p := range meet.Patterns {
+			covered = covered || rules.MatchKey(p, ip)
+		}
+		if !covered {
+			t.Errorf("google-meet must cover %s", ip)
+		}
+	}
+	if gk, _, _ := GroupForKey("74.125.250.129"); gk != "google-meet" {
+		t.Errorf("Meet media must be attributed to google-meet, got %q", gk)
+	}
+	if gk, _, _ := GroupForKey("74.125.1.1"); gk != "google-media" {
+		t.Errorf("other Google addresses stay google-media, got %q", gk)
+	}
+}
+
+func TestGoogleMeetMediaPort(t *testing.T) {
+	for _, p := range []int{3478, 19302, 19305, 19309} {
+		if !GoogleMeetMediaPort(p) {
+			t.Errorf("port %d is a Meet media port", p)
+		}
+	}
+	for _, p := range []int{443, 80, 19301, 19310, 3479} {
+		if GoogleMeetMediaPort(p) {
+			t.Errorf("port %d is not a Meet media port", p)
+		}
+	}
+}

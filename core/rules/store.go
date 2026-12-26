@@ -546,10 +546,11 @@ func (s *Store) CompactTraffic(ctx context.Context, before time.Time) error {
 // canonicalises r in place:
 //
 //   - block: interface forced to "".
-//   - allow: interface forced to "" (kept internal — UI never creates
-//     these directly; it's the implicit default for unmatched
-//     queries, but stored explicit "allow" rules still serve as
-//     "override broader block").
+//   - allow: interface forced to "". Shown as "direct" in the UI. It is
+//     the implicit default for unmatched traffic, so a stored allow
+//     matters as an exception: it overrides a broader block, and an IP
+//     allow inside a routed range is cut out of that range's kernel
+//     routes (RoutePlan).
 //   - route: interface required (utunN, enN, proxy:NAME, or xray:NAME).
 func normalizeAction(r *Rule) error {
 	if !ValidAction(r.Action) {

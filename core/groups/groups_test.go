@@ -1,6 +1,7 @@
 package groups
 
 import (
+	"net"
 	"testing"
 
 	"github.com/ehsan/em-wall/core/rules"
@@ -31,6 +32,17 @@ func TestKnownGroups_PatternsLookValid(t *testing.T) {
 			if p == "" {
 				t.Errorf("group %q has an empty pattern", g.Key)
 			}
+		}
+	}
+}
+
+func TestKnownGroups_DefaultActionIsValid(t *testing.T) {
+	for _, g := range KnownGroups() {
+		switch g.DefaultAction {
+		case "", "block", "allow":
+		default:
+			// "route" needs a binding the group can't know.
+			t.Errorf("group %q: DefaultAction %q must be empty, block or allow", g.Key, g.DefaultAction)
 		}
 	}
 }
@@ -688,6 +700,61 @@ func TestAnthropic_CoversDesktopMCPAndInboundCIDRs(t *testing.T) {
 	} {
 		if covered(k) {
 			t.Errorf("anthropic group must not cover shared telemetry host %q", k)
+		}
+	}
+}
+
+// teams-media must cover Teams' media relays (both naming schemes) and
+// Microsoft's published Teams media ranges, be applied as direct by
+// default, and win attribution over webrtc and microsoft for relay traffic,
+// while leaving Teams' signaling and app hosts to the microsoft group.
+func TestTeamsMedia_CoversRelaysAndMediaRanges(t *testing.T) {
+	g := FindByKey("teams-media")
+	if g == nil {
+		t.Fatal("teams-media group missing")
+	}
+	if g.DefaultAction != "allow" {
+		t.Errorf("teams-media exists to be applied as direct, DefaultAction = %q", g.DefaultAction)
+	}
+	covered := func(key string) bool {
+		for _, p := range g.Patterns {
+			if rules.MatchKey(p, key) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, k := range []string{
+		"worldaz.relay.teams.microsoft.com",
+		"gateway-world.az.relay.teams.cloud.microsoft",
+		"52.112.0.1",
+		"52.115.255.254",
+		"52.122.0.1",
+		"52.123.255.254",
+	} {
+		if !covered(k) {
+			t.Errorf("teams-media must cover %q", k)
+		}
+		if gk, _, _ := GroupForKey(k); gk != "teams-media" {
+			t.Errorf("%s must be attributed to teams-media, got %q", k, gk)
+		}
+	}
+	for _, k := range []string{
+		"teams.microsoft.com",
+		"config.teams.microsoft.com",
+		"teams.cloud.microsoft",
+		"go.trouter.teams.microsoft.com",
+		"52.111.255.254",
+		"52.116.0.1",
+		"52.124.0.1",
+	} {
+		if covered(k) {
+			t.Errorf("teams-media must not cover %q", k)
+		}
+	}
+	for _, p := range g.Patterns {
+		if ip, _, err := net.ParseCIDR(p); err == nil && ip.To4() == nil {
+			t.Errorf("teams-media is IPv4 only, got %s", p)
 		}
 	}
 }

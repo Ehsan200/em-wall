@@ -266,6 +266,21 @@ type HealthStatsDTO struct {
 	XrayRestarts    int             `json:"xrayRestarts"`    // of a running process, since daemon start
 	XrayLiveApplies int             `json:"xrayLiveApplies"` // config changes applied without restart
 	ParkedNodes     []ParkedNodeDTO `json:"parkedNodes"`
+
+	// CallStray lists call media (Google Meet, Microsoft Teams) that went
+	// through a proxy over the last 24 hours although it should leave
+	// direct: Meet media outside the google-meet group's ranges, or Teams
+	// media a rule still routes.
+	CallStray []CallStrayDTO `json:"callStray"`
+}
+
+// CallStrayDTO is one destination call media went through a proxy to.
+type CallStrayDTO struct {
+	Service  string `json:"service"` // "meet" or "teams"
+	Dest     string `json:"dest"`    // a /24 range, or a Teams relay name
+	Addr     string `json:"addr"`    // last destination seen, host:port
+	Flows    int    `json:"flows"`
+	LastSeen string `json:"lastSeen"` // RFC3339
 }
 
 // UpstreamHealthDTO is one proxy / xray entry's standing.
@@ -633,6 +648,9 @@ type GroupDTO struct {
 	Category    string   `json:"category"`  // display section, e.g. "AI"/"Developer"; "Custom" for user groups
 	Custom      bool     `json:"custom"`    // true = user-created (editable/deletable)
 	RuleCount   int      `json:"ruleCount"` // how many stored rules match this group's patterns
+	// DefaultAction preselects the apply form's action ("allow" = direct);
+	// "" for the form's own default.
+	DefaultAction string `json:"defaultAction,omitempty"`
 	// MissingPatterns are this group's patterns that no stored rule covers.
 	// Non-empty only when RuleCount > 0 — i.e. the group was applied and then
 	// drifted, typically because an app update added domains to the curated

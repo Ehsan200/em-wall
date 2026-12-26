@@ -18,6 +18,10 @@ type Group struct {
 	// fetched from the vendor's published feed and cached by the daemon.
 	// See dynamic.go.
 	Dynamic *DynamicSource `json:"dynamic,omitempty"`
+	// DefaultAction preselects the action in the UI's apply form; "" means
+	// the form's own default (block). "allow" (shown as direct) is for
+	// groups that exist as exceptions inside a broader routed group.
+	DefaultAction string `json:"defaultAction,omitempty"`
 }
 
 // KnownGroups returns the curated registry. Order is the recommended
@@ -195,6 +199,35 @@ func KnownGroups() []Group {
 				"*.admob.com",
 			},
 			Icon: svgGoogle(),
+		},
+		{
+			Key:         "google-meet",
+			DisplayName: "Google Meet media (direct)",
+			Description: "The address ranges Google publishes for Meet's audio and video servers. Apply it as direct: the call's media then leaves on your own connection over UDP, while joining, sign-in and the Meet page stay on whatever routes Google. Media sent through a proxy that can't carry UDP falls back to TCP inside the tunnel, which is what makes calls lag and freeze. Fixed list: Google has no feed for it, so the Health tab warns when Meet media goes to an address outside it.",
+			// support.google.com/a/answer/1279090 ("Meet media IP ranges").
+			// Before google-media in this list so usage attribution credits
+			// these addresses to Meet, not to Google at large. IPv4 only:
+			// google-media is IPv4 only, so Meet's IPv6 media
+			// (2001:4860:4864:4:8000::/128, 2001:4860:4864:5::/64,
+			// 2001:4860:4864:6::/64) never reaches the proxy to begin with.
+			Patterns:      GoogleMeetMediaRanges,
+			DefaultAction: "allow",
+			Icon:          svgBranded("M", "#00ac47", "#ffffff", "#ffffff"),
+		},
+		{
+			Key:         "teams-media",
+			DisplayName: "Microsoft Teams media (direct)",
+			Description: "Teams' audio and video: the media relays by name and the address ranges Microsoft publishes for Teams media. Apply it as direct: the call's media then leaves on your own connection over UDP, while sign-in, chat and the Teams app stay on whatever routes Microsoft. Media sent through a proxy that can't carry UDP falls back to TCP inside the tunnel, which is what makes calls lag and freeze. The Health tab warns when Teams media still goes through a proxy.",
+			// learn.microsoft.com/microsoft-365/enterprise/urls-and-ip-address-ranges
+			// (ID 11, "Optimize": UDP 3478-3481 to these ranges). The relays
+			// are named in the call setup and resolved through DNS, so the
+			// names are what decide the route; the ranges cover media to raw
+			// addresses from the SDP. Before webrtc and microsoft in this list
+			// so usage attribution credits relay traffic to Teams. IPv4 only,
+			// like google-meet: 2603:1063::/38 is left out.
+			Patterns:      append(append([]string{}, TeamsRelayPatterns...), TeamsMediaRanges...),
+			DefaultAction: "allow",
+			Icon:          svgBranded("T", "#5059c9", "#ffffff", "#ffffff"),
 		},
 		{
 			Key:         "google-media",
@@ -2761,4 +2794,34 @@ func svgAndroidStudio() string {
 		`<rect x="22" y="46" width="4" height="8" rx="2" fill="#3ddc84"/>` +
 		`<rect x="38" y="46" width="4" height="8" rx="2" fill="#3ddc84"/>` +
 		`</svg>`
+}
+
+// GoogleMeetMediaRanges is what Google documents as Meet's media server
+// ranges (support.google.com/a/answer/1279090). Shared by the google-meet
+// group and the daemon's check for Meet media outside it.
+var GoogleMeetMediaRanges = []string{
+	"74.125.247.128/32",
+	"74.125.250.0/24",
+	"142.250.82.0/24",
+}
+
+// TeamsRelayPatterns are the names of Microsoft Teams' media relays
+// (Transport Relays). Teams moved them from relay.teams.microsoft.com to
+// relay.teams.cloud.microsoft; both are in use.
+var TeamsRelayPatterns = []string{
+	"*.relay.teams.microsoft.com",
+	"*.relay.teams.cloud.microsoft",
+}
+
+// TeamsMediaRanges is what Microsoft publishes as Teams media ranges
+// (Microsoft 365 endpoints, ID 11).
+var TeamsMediaRanges = []string{
+	"52.112.0.0/14",
+	"52.122.0.0/15",
+}
+
+// GoogleMeetMediaPort reports whether port is one Meet sends media to:
+// Google's STUN/TURN ports 19302-19309, and 3478.
+func GoogleMeetMediaPort(port int) bool {
+	return port == 3478 || (port >= 19302 && port <= 19309)
 }

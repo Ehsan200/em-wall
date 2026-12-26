@@ -256,6 +256,7 @@ func (d *handlerDeps) reconcileDynamicGroupRules(ctx context.Context, before, ne
 		return 0, 0
 	}
 
+	claimed := staticGroupIPPatterns()
 	var members []rules.Rule
 	have := map[string]struct{}{}
 	for _, r := range all {
@@ -263,6 +264,13 @@ func (d *handlerDeps) reconcileDynamicGroupRules(ctx context.Context, before, ne
 			continue
 		}
 		p := normalizeGroupPattern(r.Pattern)
+		if _, owned := claimed[p]; owned {
+			// A fixed curated group (e.g. google-meet's direct ranges)
+			// owns this rule. Should the feed ever list the same prefix,
+			// the rule must not become this group's template, nor be
+			// deleted when the feed drops the prefix again.
+			continue
+		}
 		_, inBefore := beforeSet[p]
 		_, inNext := nextSet[p]
 		if !inBefore && !inNext {
@@ -382,4 +390,22 @@ func httpGetBody(ctx context.Context, cli *http.Client, url string) ([]byte, err
 		return nil, fmt.Errorf("GET %s: HTTP %d", url, resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, dynGroupMaxFeedBytes))
+}
+
+// staticGroupIPPatterns is every IP/CIDR pattern of the curated groups that
+// have no feed, normalized. A dynamic group's reconcile leaves rules for
+// these alone.
+func staticGroupIPPatterns() map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, g := range groups.KnownGroups() {
+		if g.Dynamic != nil {
+			continue
+		}
+		for _, p := range g.Patterns {
+			if rules.IsIPRule(p) {
+				out[normalizeGroupPattern(p)] = struct{}{}
+			}
+		}
+	}
+	return out
 }

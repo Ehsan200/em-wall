@@ -196,6 +196,23 @@ onUnmounted(() => stopPoll?.());
         </span>
       </div>
     </div>
+
+    <div v-if="stats?.callStray?.length" class="parked call-stray">
+      <span class="label">Call media through the proxy</span>
+      <span class="muted">
+        This call media went through a proxy instead of leaving direct, and calls through a proxy
+        without UDP lag. Google Meet: the range isn't in "Google Meet media (direct)"; add it as a
+        direct rule. Microsoft Teams: a rule still routes it; apply "Microsoft Teams media (direct)",
+        or switch that rule to direct.
+      </span>
+      <div class="parked-list">
+        <span v-for="c in stats.callStray" :key="c.service + '|' + c.dest" class="pill"
+              :title="`last: ${c.addr} · ${c.flows} flow(s) in the last 24 h`">
+          <span class="muted">{{ c.service === 'teams' ? 'Teams' : 'Meet' }}</span>
+          <code>{{ c.dest }}</code> <span class="muted">· {{ c.flows }}× · {{ fmtTime(c.lastSeen, { hour: '2-digit', minute: '2-digit' }) }}</span>
+        </span>
+      </div>
+    </div>
   </section>
 </template>
 
@@ -251,6 +268,7 @@ onUnmounted(() => stopPoll?.());
 }
 .parked { margin: 10px 0 0; }
 .parked-list { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.call-stray .label { color: var(--warn); }
 .cause strong { font-variant-numeric: tabular-nums; }
 .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pill {

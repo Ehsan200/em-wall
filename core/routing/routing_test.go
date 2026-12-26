@@ -257,3 +257,52 @@ func TestManager_Flush(t *testing.T) {
 		t.Errorf("expected empty after Flush, got %+v", m.Active())
 	}
 }
+
+// Splitting a route into pieces installs the pieces before removing the old
+// route, removes only static routes, and leaves DNS-path TTL routes alone.
+func TestManager_SyncStatic(t *testing.T) {
+	r := &fakeRunner{}
+	m := New(r)
+	ctx := context.Background()
+	if err := m.InstallStatic(ctx, "74.125.0.0/16", "utun9", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.InstallStatic(ctx, "9.9.9.9", "utun9", 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Install(ctx, "1.1.1.1", "utun9", time.Minute, 3); err != nil {
+		t.Fatal(err)
+	}
+	r.calls = nil
+
+	err := m.SyncStatic(ctx, []StaticRoute{
+		{Dest: "74.125.0.0/17", Iface: "utun9", RuleID: 1},
+		{Dest: "74.125.251.0/24", Iface: "utun9", RuleID: 1},
+		{Dest: "9.9.9.9", Iface: "utun9", RuleID: 2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := r.joinedCalls()
+	want := []string{
+		"/sbin/route -n add -net 74.125.0.0/17 -interface utun9",
+		"/sbin/route -n add -net 74.125.251.0/24 -interface utun9",
+		"/sbin/route -n add -host 9.9.9.9 -interface utun9",
+		"/sbin/route -n delete -net 74.125.0.0/16",
+	}
+	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+	}
+	hosts := map[string]bool{}
+	for _, a := range m.Active() {
+		hosts[a.Host] = true
+	}
+	for _, h := range []string{"74.125.0.0/17", "74.125.251.0/24", "9.9.9.9", "1.1.1.1"} {
+		if !hosts[h] {
+			t.Errorf("route %s missing after sync: %v", h, hosts)
+		}
+	}
+	if hosts["74.125.0.0/16"] {
+		t.Error("old route still tracked")
+	}
+}
