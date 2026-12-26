@@ -30,6 +30,9 @@ type storeLogSink struct {
 	// suggest, when set, is offered every name no rule matched (group
 	// suggestions, via Unmatched). Nil-safe.
 	suggest *suggester
+	// challenge is told every routed name (bot-check splits,
+	// challengewatch.go). Nil-safe.
+	challenge *challengeWatch
 }
 
 func newStoreLogSink(store *rules.Store) *storeLogSink {
@@ -37,6 +40,9 @@ func newStoreLogSink(store *rules.Store) *storeLogSink {
 }
 
 func (s *storeLogSink) Log(name, action, iface string, ruleID int64, clientIP string) {
+	if action == "route" {
+		s.challenge.saw(name)
+	}
 	e := rules.LogEntry{
 		Timestamp: time.Now().UTC(),
 		QueryName: name,

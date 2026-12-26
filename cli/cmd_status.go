@@ -41,6 +41,9 @@ func (a *app) cmdStatus(args []string) int {
 		{"rules", strconv.Itoa(st.RuleCount)},
 		{"block encrypted dns", yesNo(st.BlockEncryptedDNS)},
 	})
+	if st.ChallengeSplits > 0 {
+		fmt.Fprintf(a.errOut, "warning: %d site(s) can't pass their bot check: the check leaves by another exit — see `em-wall challenges`.\n", st.ChallengeSplits)
+	}
 	for _, sub := range st.ExitWarnings {
 		fmt.Fprintf(a.errOut, "warning: subscription %q now leaves from new exit IPs — rules keep routing; confirm in the app (Rules).\n", sub)
 	}

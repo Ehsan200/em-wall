@@ -5,7 +5,7 @@ import {
   ListRules, AddRule, UpdateRule, DeleteRule, Interfaces,
   Groups, ApplyGroup, SyncGroup, DeleteGroupRules, SetGroupEnabled,
   ListProxies, ListXray, ListXraySets, BulkUpdateRules, BulkSetRulesEnabled, BulkDeleteRules, BulkRestoreRules, RuleExitIP,
-  DeleteCustomGroup, GroupsSyncTag,
+  DeleteCustomGroup, GroupsSyncTag, Challenges, FixChallenge,
 } from '../../wailsjs/go/main/App';
 import type { ipc } from '../../wailsjs/go/models';
 import GroupIcon from './GroupIcon.vue';
@@ -1229,6 +1229,7 @@ async function refresh() {
     })) as unknown as XraySetRow[];
     knownGroups.value = gs || [];
     void loadExits();
+    void loadChallenges(); // a rule change can open or close a bot-check split
     error.value = '';
     // Drop cached exit IPs for rules that no longer exist or whose
     // binding changed, so stale entries don't linger, then auto-fetch
@@ -1496,13 +1497,58 @@ function bindingDown(field: string): boolean {
   return !interfaces.value.some(i => i.name === field);
 }
 
+// ---- Bot-check splits ---------------------------------------------------
+//
+// A site behind Cloudflare's or AWS WAF's challenge whose challenge hosts
+// leave by another exit than the site never opens: the provider ties the
+// solved check to the client's IP (daemon/challengewatch.go). Each banner
+// offers both fixes: move the site's rule (only that rule changes), or move
+// the provider's challenge hosts (every site behind that provider follows).
+const challengeSplits = ref<ipc.ChallengeSplitDTO[]>([]);
+let stopChallengePoll: (() => void) | undefined;
+async function loadChallenges() {
+  try {
+    const r = await Challenges();
+    challengeSplits.value = r.active ? (r.splits ?? []) : [];
+  } catch { /* an older daemon without challenges.list */ }
+}
+const exitName = (iface: string) => iface || 'direct';
+// The exit the site would move to: the challenge hosts' (they must agree,
+// the daemon refuses otherwise). Blocked hosts leave no exit to move to.
+function challengeExit(s: ipc.ChallengeSplitDTO): string | null {
+  const cs = s.challenges ?? [];
+  if (!cs.length || cs.some(c => c.blocked)) return null;
+  const first = cs[0].ruleIface;
+  return cs.every(c => c.ruleIface === first) ? first : null;
+}
+function challengeHostsLabel(s: ipc.ChallengeSplitDTO): string {
+  return (s.challenges ?? [])
+    .map(c => `${c.host} via ${c.blocked ? 'a block rule' : exitName(c.ruleIface)}`)
+    .join(', ');
+}
+function fixChallenge(s: ipc.ChallengeSplitDTO, side: 'site' | 'challenge') {
+  return run(`challenge:${s.ruleId}:${s.provider}`, async () => {
+    error.value = '';
+    const target = side === 'site' ? (challengeExit(s) ?? '') : s.ruleIface;
+    try {
+      const done = await withExitConfirm(target, ack => FixChallenge(s.ruleId, s.provider, side, ack));
+      if (!done) return;
+      await refresh();
+      await loadChallenges();
+    } catch (e) {
+      error.value = (e as any)?.message || String(e);
+    }
+  });
+}
 
 onMounted(() => {
   refresh();
+  loadChallenges();
   stopLivePoll = startPoll(refreshLive, 2000);
   stopExitPoll = startPoll(loadExits, 30000);
+  stopChallengePoll = startPoll(loadChallenges, 30000);
 });
-onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); if (undoTimer) window.clearTimeout(undoTimer); });
+onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); stopChallengePoll?.(); if (undoTimer) window.clearTimeout(undoTimer); });
 </script>
 
 <template>
@@ -1899,6 +1945,29 @@ onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); if (undoTimer) window.cl
       <button class="danger-outline" :disabled="acking === e.subId" @click="acceptSubExits(e.subId)"
               title="Accept the current exit IPs; em-wall asks again only if another one appears">
         {{ acking === e.subId ? 'Accepting…' : 'Accept exits' }}
+      </button>
+    </div>
+
+    <!-- Bot-check split: a site's Cloudflare / AWS WAF challenge runs on
+         hosts that leave by another exit, so the site never opens
+         (daemon/challengewatch.go). -->
+    <div v-for="s in challengeSplits" :key="'chl-' + s.ruleId + s.provider" class="exit-banner" data-tour="challenge-banner">
+      <span class="exit-dot">!</span>
+      <span style="flex: 1">
+        <strong>{{ s.hosts[0] }}</strong><span v-if="s.hosts.length > 1" class="muted"> (+{{ s.hosts.length - 1 }})</span>
+        can't pass its {{ s.providerName }} check: rule <code>{{ s.rulePattern }}</code> leaves via
+        <strong>{{ exitName(s.ruleIface) }}</strong>, but the check runs on {{ challengeHostsLabel(s) }}.
+        {{ s.providerName }} ties the check to your IP, so both must leave the same way.
+      </span>
+      <button v-if="challengeExit(s) !== null" class="danger-outline"
+              :disabled="isBusy(`challenge:${s.ruleId}:${s.provider}`)" @click="fixChallenge(s, 'site')"
+              :title="`Change only rule ${s.rulePattern}`">
+        Move site to {{ exitName(challengeExit(s)!) }}
+      </button>
+      <button class="danger-outline"
+              :disabled="isBusy(`challenge:${s.ruleId}:${s.provider}`)" @click="fixChallenge(s, 'challenge')"
+              :title="`Every other site behind ${s.providerName} will also check through ${exitName(s.ruleIface)}`">
+        Move {{ s.providerName }} check to {{ exitName(s.ruleIface) }}
       </button>
     </div>
 

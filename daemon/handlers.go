@@ -143,11 +143,27 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 			ExitWarnings:      d.subExits.Warnings(ctx),
 			Power:             powerName(d.mode()),
 			Leaks:             d.leaks.count(),
+			ChallengeSplits:   d.challenges.count(ctx),
 		}, nil
 	})
 
 	s.Handle(ipc.MethodLeaksList, func(ctx context.Context, _ json.RawMessage) (any, error) {
 		return d.leaks.list(ctx), nil
+	})
+
+	s.Handle(ipc.MethodChallengesList, func(ctx context.Context, _ json.RawMessage) (any, error) {
+		return d.challenges.list(ctx), nil
+	})
+
+	s.Handle(ipc.MethodChallengesFix, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p ipc.ChallengesFixParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if d.challenges == nil {
+			return nil, fmt.Errorf("challenge check is not running")
+		}
+		return d.challenges.fix(ctx, p)
 	})
 
 	s.Handle(ipc.MethodPowerSet, func(ctx context.Context, raw json.RawMessage) (any, error) {

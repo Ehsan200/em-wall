@@ -201,6 +201,10 @@ func main() {
 	sysDNS := NewSystemDNS(nil)
 
 	logSink := newStoreLogSink(store)
+	// Bot-check splits (challengewatch.go): sees every answered name, from
+	// FakeIP answers via the log sink and forwarded answers via the tee.
+	challenges := newChallengeWatch()
+	logSink.challenge = challenges
 
 	// Pick upstream: stored setting > flag default. The setting is
 	// populated when the user clicks "Activate" in the UI, capturing
@@ -219,7 +223,7 @@ func main() {
 		FakeIPStore:  fakeIPStore{store: store},
 		ProxyTun:     proxyTunName,
 		Logs:         logSink,
-		Answers:      dnsAnswers,
+		Answers:      answerTee{dnsAnswers, challenges},
 		Logger:       log.Default(),
 	})
 	if err != nil {
@@ -264,6 +268,8 @@ func main() {
 		xrayLogDir:    *xrayLogDir,
 	}
 	deps.leaks = newLeakWatch(deps)
+	deps.challenges = challenges
+	challenges.d = deps
 	registerHandlers(ipcSrv, deps)
 
 	// Install kernel routes for any IP/CIDR route rules already in the
@@ -308,6 +314,7 @@ func main() {
 	go runXrayAccessLog(ctx)
 	go liveConns.run(ctx)
 	go deps.leaks.run(ctx)
+	go deps.challenges.run(ctx)
 	logSinkDone := make(chan struct{})
 	go func() { defer close(logSinkDone); logSink.run(ctx) }()
 	go sug.run(ctx)
@@ -760,8 +767,9 @@ type handlerDeps struct {
 	proxyTable *proxy.Table
 	xrayStore  *xray.Store
 	xraySup    *xraySupervisor
-	subExits   *subExitProber // nil-safe: no exit checks
-	leaks      *leakWatch     // nil-safe: no leak detection
+	subExits   *subExitProber  // nil-safe: no exit checks
+	leaks      *leakWatch      // nil-safe: no leak detection
+	challenges *challengeWatch // nil-safe: no bot-check split detection
 	subFetch   *subFetcher
 	engine     *decision.Engine
 	router     *routing.Manager

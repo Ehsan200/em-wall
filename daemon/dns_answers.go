@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/ehsan/em-wall/core/dnsproxy"
 )
 
 // dnsAnswers remembers which name each address was last handed out for, so
@@ -25,6 +27,15 @@ const (
 )
 
 var dnsAnswers = newAnswerCache()
+
+// answerTee hands every forwarded answer to each of its sinks, in order.
+type answerTee []dnsproxy.AnswerSink
+
+func (t answerTee) Answer(name string, ips []netip.Addr) {
+	for _, s := range t {
+		s.Answer(name, ips)
+	}
+}
 
 type answerEntry struct {
 	name string

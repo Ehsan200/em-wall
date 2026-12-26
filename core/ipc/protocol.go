@@ -313,6 +313,9 @@ type StatusResult struct {
 	// Leaks counts connections the leak detector currently sees bypassing
 	// a route rule (MethodLeaksList).
 	Leaks int `json:"leaks"`
+	// ChallengeSplits counts rules whose sites' bot checks leave by another
+	// exit (MethodChallengesList).
+	ChallengeSplits int `json:"challengeSplits"`
 }
 
 // MethodLeaksList lists connections that go out directly although a route
@@ -356,6 +359,78 @@ type LeaksResult struct {
 	Active    bool      `json:"active"`
 	Leaks     []LeakDTO `json:"leaks"`
 	ScannedAt string    `json:"scannedAt"`
+}
+
+// MethodChallengesList lists sites behind a bot check (Cloudflare's
+// challenge, AWS WAF) whose challenge hosts leave through a different exit
+// than the site itself, so the check can never pass (daemon/challengewatch.go).
+// Observation only. Result: ChallengesResult.
+const MethodChallengesList = "challenges.list"
+
+// MethodChallengesFix makes one split's two sides leave through the same
+// exit by editing or adding rules. Params: ChallengesFixParams. Result:
+// ChallengesFixResult.
+const MethodChallengesFix = "challenges.fix"
+
+// Sides a split can be fixed on.
+const (
+	// ChallengeFixSite moves the site's rule to the challenge hosts' exit.
+	// Only that rule changes.
+	ChallengeFixSite = "site"
+	// ChallengeFixChallenge moves the provider's challenge hosts to the
+	// site's exit. Every other site using that provider follows them.
+	ChallengeFixChallenge = "challenge"
+)
+
+// ChallengeSplitDTO is one rule whose sites are challenged by a provider
+// whose challenge hosts leave elsewhere. Exits are rule interfaces as
+// stored; "" is direct (the default route).
+type ChallengeSplitDTO struct {
+	Provider     string `json:"provider"` // challenge.Cloudflare | challenge.AWSWAF
+	ProviderName string `json:"providerName"`
+	// Hosts are the names under this rule that answered with a challenge.
+	Hosts       []string `json:"hosts"`
+	RuleID      int64    `json:"ruleId"`
+	RulePattern string   `json:"rulePattern"`
+	RuleIface   string   `json:"ruleIface"`
+	// Challenges are the provider's challenge hosts that leave by another
+	// exit than the rule (or are blocked).
+	Challenges []ChallengeHostDTO `json:"challenges"`
+	CheckedAt  string             `json:"checkedAt"` // newest probe of Hosts, RFC3339
+}
+
+// ChallengeHostDTO is where one challenge host goes. RuleID 0 means no
+// rule matches it, so it goes direct.
+type ChallengeHostDTO struct {
+	Host        string `json:"host"`
+	RuleID      int64  `json:"ruleId"`
+	RulePattern string `json:"rulePattern"`
+	RuleIface   string `json:"ruleIface"`
+	Blocked     bool   `json:"blocked"`
+}
+
+type ChallengesResult struct {
+	// Active is false while route rules are off: every name leaves
+	// direct, so nothing can be split.
+	Active bool                `json:"active"`
+	Splits []ChallengeSplitDTO `json:"splits"`
+	// Checked counts hosts probed so far; Challenged, those that answered
+	// with a challenge.
+	Checked    int `json:"checked"`
+	Challenged int `json:"challenged"`
+}
+
+type ChallengesFixParams struct {
+	RuleID   int64  `json:"ruleId"`
+	Provider string `json:"provider"`
+	Side     string `json:"side"` // ChallengeFixSite | ChallengeFixChallenge
+	// AckExits confirms binding a rule to a subscription with several exit
+	// IPs (same meaning as RulesAddParams.AckExits).
+	AckExits bool `json:"ackExits,omitempty"`
+}
+
+type ChallengesFixResult struct {
+	Changed []RuleDTO `json:"changed"`
 }
 
 // MethodPowerSet is the power switch, without uninstalling: "on",

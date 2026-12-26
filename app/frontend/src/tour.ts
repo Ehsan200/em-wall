@@ -371,6 +371,17 @@ const STEPS: TourStep[] = [
   },
   {
     chapter: 'Rules',
+    id: 'rules-challenge-split',
+    title: 'Sites stuck on “Just a moment…”',
+    tab: 'rules',
+    target: [t('challenge-banner'), t('rules-list')],
+    body: [
+      'Some sites check you’re human first, with <b>Cloudflare</b> or <b>AWS WAF</b>. Your browser solves that check on their servers, and they only accept it from the IP that solved it. If your rules send the site one way and the check another, the site never opens.',
+      'em-wall checks sites you visit that have a rule. When it finds such a mismatch, a red banner offers two fixes: move the site’s rule to the check’s exit, or move the check to the site’s exit (every other site using that check follows). <code>em-wall challenges</code> shows the same.',
+    ],
+  },
+  {
+    chapter: 'Rules',
     id: 'suggestions',
     title: 'Suggestions',
     tab: 'suggest',
