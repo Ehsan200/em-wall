@@ -59,6 +59,7 @@ var brandColors = map[string]string{
 	"steam":            "#66c0f4", // Steam light blue (navy brand, lightened for dark bg)
 	"snapchat":         "#fffc00",
 	"pinterest":        "#e60023",
+	"wallhaven":        "#6f8fbf", // Wallhaven slate blue (lightened for dark bg)
 	"signal":           "#3a76f0",
 	"viber":            "#7360f2",
 	"wechat":           "#07c160",

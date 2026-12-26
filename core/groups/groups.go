@@ -1144,6 +1144,18 @@ func KnownGroups() []Group {
 			Icon: svgPinterest(),
 		},
 		{
+			Key:         "wallhaven",
+			DisplayName: "Wallhaven",
+			Description: "Wallhaven wallpaper site, its API, full-size images and thumbnails. Wallpaper new-tab extensions (New Tab Studio and similar) load their wallpapers from here; Iranian DNS answers the filter page for all of it.",
+			Patterns: []string{
+				// Site and API (wallhaven.cc/api/v1/...); the wildcard also
+				// covers the image hosts: w.wallhaven.cc for full-size
+				// wallpapers and th.wallhaven.cc for thumbnails.
+				"*.wallhaven.cc",
+			},
+			Icon: svgWallhaven(),
+		},
+		{
 			Key:         "signal",
 			DisplayName: "Signal",
 			Description: "Signal messenger: chat, CDN, group links",

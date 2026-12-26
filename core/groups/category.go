@@ -102,6 +102,7 @@ var categories = map[string]string{
 
 	"snapchat":      CategorySocial,
 	"pinterest":     CategorySocial,
+	"wallhaven":     CategoryMedia,
 	"signal":        CategorySocial,
 	"viber":         CategorySocial,
 	"wechat":        CategorySocial,

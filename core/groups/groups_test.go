@@ -317,6 +317,31 @@ func TestVSCode_WinsAttributionOverMicrosoft(t *testing.T) {
 	}
 }
 
+// TestWallhaven_CoversImageHosts: the site alone is not enough. New-tab
+// wallpaper extensions fetch full-size images from w.wallhaven.cc and
+// thumbnails from th.wallhaven.cc, and Iranian DNS answers the filter page
+// for every one of them, so a site-only rule leaves the tab blank.
+func TestWallhaven_CoversImageHosts(t *testing.T) {
+	g := FindByKey("wallhaven")
+	if g == nil {
+		t.Fatal("wallhaven group missing")
+	}
+	for _, h := range []string{"wallhaven.cc", "w.wallhaven.cc", "th.wallhaven.cc"} {
+		covered := false
+		for _, p := range g.Patterns {
+			if rules.Match(p, h) {
+				covered = true
+			}
+		}
+		if !covered {
+			t.Errorf("wallhaven group must cover %q but does not", h)
+		}
+	}
+	if key, _, ok := GroupForKey("w.wallhaven.cc"); !ok || key != "wallhaven" {
+		t.Errorf("w.wallhaven.cc attributed to %q, want \"wallhaven\"", key)
+	}
+}
+
 // TestCategories_CoverEveryGroup: an unlabelled group silently falls into
 // "Other" in the UI's quick-add sections, which is how a new group ends up
 // filed away from its siblings. Every curated key must be in the table, and

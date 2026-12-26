@@ -197,6 +197,14 @@ func svgPinterest() string {
 		`<path d="M30 52l4-16M28 36c-3-7 0-14 7-14 6 0 9 4 8 9-1 6-5 9-9 8-3-1-3-4-2-7" fill="none" stroke="#e60023" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>`)
 }
 
+// svgWallhaven: a framed landscape (sun over two peaks), the generic
+// "wallpaper" picture, on Wallhaven's slate blue.
+func svgWallhaven() string {
+	return badge("#3d5a80", `<rect x="13" y="17" width="38" height="30" rx="4" fill="none" stroke="#ffffff" stroke-width="4"/>`+
+		`<circle cx="40" cy="27" r="4" fill="#ffffff"/>`+
+		`<path d="M16 44l11-13 8 9 5-5 9 9z" fill="#ffffff"/>`)
+}
+
 func svgSignal() string {
 	return badge("#3a76f0", `<path d="M32 13a19 19 0 0 0-16.4 28.6L13 51l9.4-2.6A19 19 0 1 0 32 13z" fill="#ffffff"/>`+
 		`<circle cx="32" cy="32" r="12" fill="none" stroke="#3a76f0" stroke-width="2.5" stroke-dasharray="4 3"/>`)
