@@ -109,6 +109,7 @@ const STEPS: TourStep[] = [
     chapter: 'Welcome',
     title: 'Uninstall: always from Settings first',
     tab: 'settings',
+    view: 'install',
     target: t('settings-uninstall'),
     danger: true,
     body: [
@@ -116,11 +117,11 @@ const STEPS: TourStep[] = [
       'The background service doesn’t live inside the app. Trash only the app and the service <b>keeps running and keeps controlling your Mac’s DNS</b>, with no app left to turn it off. If it ever stops after that, <b>websites stop loading</b> until DNS is fixed by hand.',
     ],
     flow: [
-      { label: '1. Settings → Uninstall', tone: 'danger' },
+      { label: '1. Settings → Install', sub: 'Uninstall em-wall', tone: 'danger' },
       { label: '2. DNS put back', sub: 'service removed', tone: 'success' },
       { label: '3. Trash the app' },
     ],
-    tip: '<b>Uninstall</b> is at the bottom of this page. It puts your original DNS settings back and removes the background service. <b>Only then</b> drag the app to the Trash.',
+    tip: '<b>Uninstall</b> is on the <b>Install</b> tab of Settings. It puts your original DNS settings back and removes the background service. <b>Only then</b> drag the app to the Trash.',
   },
 
   // ───────────────────────── Use cases
@@ -371,14 +372,20 @@ const STEPS: TourStep[] = [
   },
   {
     chapter: 'Rules',
-    id: 'rules-challenge-split',
+    id: 'rules-bot-check',
     title: 'Sites stuck on “Just a moment…”',
     tab: 'rules',
     target: [t('challenge-banner'), t('rules-list')],
     body: [
-      'Some sites check you’re human first, with <b>Cloudflare</b> or <b>AWS WAF</b>. Your browser solves that check on their servers, and they only accept it from the IP that solved it. If your rules send the site one way and the check another, the site never opens.',
-      'em-wall checks sites you visit that have a rule. When it finds such a mismatch, a red banner offers two fixes: move the site’s rule to the check’s exit, or move the check to the site’s exit (every other site using that check follows). <code>em-wall challenges</code> shows the same.',
+      'Some sites check you’re human first, with <b>Cloudflare</b> or <b>AWS WAF</b>. That check runs on their servers, and it only counts if it comes from the same IP as your visit. When your rules sent the site one way and the check another, the site never opened.',
+      'em-wall now notices when a site you open asks for a check and sends that check out <b>the same way as the site</b>. There’s nothing to set up, and your rules don’t change.',
     ],
+    flow: [
+      { label: 'Site', sub: 'leaves by your rule' },
+      { label: 'Its bot check', sub: 'follows the site', tone: 'accent' },
+      { label: 'Same IP', sub: 'the site opens', tone: 'success' },
+    ],
+    tip: 'A <b>block</b> rule still wins: if one blocks the check, a red banner here names it. <code>em-wall challenges</code> lists the sites that asked for a check.',
   },
   {
     chapter: 'Rules',
@@ -587,24 +594,36 @@ const STEPS: TourStep[] = [
   // ───────────────────────── Monitor
   {
     chapter: 'Monitor',
-    id: 'map',
+    id: 'map-globe',
     title: 'Map',
     tab: 'map',
     target: t('map-head'),
     body: [
-      'Live routed connections drawn on a world map: from your Mac, through the pool node and master if there are any, to the city of the destination. Filter by group or set. <b>Fit paths</b> zooms to the active lines and <b>World</b> shows the whole map.',
-      'Only routed TCP traffic appears. The list beside the map shows each flow with its speed. Hover or click one to highlight its path.',
+      'Where your traffic goes, live. Each app is a coloured line from this Mac, through its servers, to the site. Apps that share a server run side by side and split where they part, and a Google Meet or Teams call gets a line of its own. <b>Globe</b> shows the places; <b>Flow</b> shows which app uses which server.',
+      'Click an app to turn the globe to it and see its rule target, the server it is on now and the sites behind it. Click a server for its health and IP. <b>Sites see you in</b> adds up which countries your traffic comes out of.',
+      'The map only shows things. To change where an app goes, edit its rule on the Rules page.',
+    ],
+  },
+  {
+    chapter: 'Monitor',
+    id: 'map-time-full',
+    title: 'Look back, or go full screen',
+    tab: 'map',
+    target: t('map-time'),
+    body: [
+      'The last 30 minutes, one colour per app. Drag along it, or press play, to see where traffic went at that time. Marks show when a server went down, came back, or this Mac changed network.',
+      'Press <b>F</b> or the button at the top for full screen, and <b>Esc</b> to leave.',
     ],
   },
   {
     chapter: 'Monitor',
     id: 'map-leaks-direct',
-    title: 'Leaks, and the map with proxies off',
+    title: 'Leaks and direct traffic',
     tab: 'map',
     target: t('map-head'),
     body: [
-      'If an app reaches a service you route through a proxy but goes out <b>directly</b>, a yellow warning appears here and a number shows on <b>Map</b> in the sidebar. This usually means the app skipped em-wall\'s DNS: Telegram uses fixed IP addresses, and some browsers have their own secure DNS. <b>Route</b> adds an IP rule for that service\'s address range with the same proxy as your rule. <code>em-wall leaks</code> lists the same thing.',
-      'When em-wall is <b>Off</b> or set to <b>Blocks</b>, the map shows your apps\' direct connections instead, by app and network. The map also turns itself so no path has to wrap around its edge.',
+      'If an app reaches a service you route through a proxy but goes out <b>directly</b>, it is drawn as a dashed yellow line and tops the list, and a number shows on <b>Map</b> in the sidebar. Usually the app skipped em-wall\'s DNS: Telegram uses fixed IP addresses, and some browsers have their own secure DNS. Open it to get the IP rule that catches it, ready to add on the Rules page. <code>em-wall leaks</code> lists the same thing.',
+      '<b>Show direct traffic</b> adds, in grey, what no rule sends through a proxy. When em-wall is <b>Off</b> or set to <b>Blocks</b>, everything is direct and the map shows that.',
     ],
   },
   {
@@ -671,6 +690,7 @@ const STEPS: TourStep[] = [
     id: 'settings-hijack',
     title: 'System DNS hijack',
     tab: 'settings',
+    view: 'dns',
     target: t('settings-hijack'),
     body: [
       'This is the main switch. When on, every network service’s DNS points at em-wall, which is how all apps end up going through it. When off, rules don’t apply and nothing is logged.',
@@ -682,16 +702,38 @@ const STEPS: TourStep[] = [
     id: 'settings-doh',
     title: 'Block encrypted DNS',
     tab: 'settings',
+    view: 'dns',
     target: t('settings-doh'),
     body: [
       'Browsers and some apps can use DNS-over-HTTPS / TLS and skip em-wall entirely. This blocks those servers at the firewall, so those apps fall back to normal DNS and your rules apply to them too.',
     ],
   },
   {
+    chapter: 'System',
+    id: 'settings-calls',
+    title: 'Faster Meet and Teams calls',
+    tab: 'settings',
+    view: 'calls',
+    target: t('settings-calls'),
+    body: [
+      'A call’s audio and video follow your rules, and the detour through a proxy can make them lag. Turn on <b>Google Meet</b> or <b>Microsoft Teams</b> here, and em-wall sends their calls direct while that’s clearly faster. Everything else keeps following your rules.',
+    ],
+    flow: [
+      { label: 'Meet or Teams call' },
+      { label: 'em-wall', sub: 'measures both ways', tone: 'accent' },
+    ],
+    fork: [
+      { label: 'Direct is faster', sub: 'call goes direct', tone: 'success' },
+      { label: 'It isn’t', sub: 'call follows your rules', tone: 'accent' },
+    ],
+    tip: 'Both are off until you turn them on, because on a direct call Google or Microsoft sees <b>your real IP address</b>.',
+  },
+  {
     id: 'settings-updates',
     chapter: 'System',
     title: 'Update reminders',
     tab: 'settings',
+    view: 'app',
     target: '[data-tour="settings-updates"]',
     body: [
       'em-wall keeps running in the background even when you quit the app. When a new version is out and the app isn’t open, it asks you once with an <b>Open em-wall</b> button, which opens the app so you can install it. After installing, a short tour shows what’s new.',
@@ -703,6 +745,7 @@ const STEPS: TourStep[] = [
     id: 'settings-geo',
     title: 'Geo data and suggestions',
     tab: 'settings',
+    view: 'groups',
     target: [t('settings-geo'), t('settings-suggest')],
     body: [
       '<b>Geo data</b> holds the lists of which domains and IPs belong to which service or country. Suggestions, the map and xray’s <code>geosite:</code> rules use them. They update by themselves; <b>Update all now</b> updates them right away.',
@@ -714,9 +757,10 @@ const STEPS: TourStep[] = [
     id: 'settings-backup',
     title: 'Backup, reinstall, uninstall',
     tab: 'settings',
+    view: 'app',
     target: [t('settings-backup')],
     body: [
-      '<b>Backup &amp; restore</b> exports your rules and custom groups to a password-encrypted file and imports them back, on this Mac or another. <b>Reinstall daemon</b> fixes a version mismatch after an app update. Fallback DNS and timezone are here too.',
+      '<b>Backup &amp; restore</b> exports your rules and custom groups to a password-encrypted file and imports them back, on this Mac or another. The timezone is here too. The <b>Install</b> tab has <b>Reinstall daemon</b>, which fixes a version mismatch after an app update, and <b>Uninstall</b>.',
     ],
   },
 

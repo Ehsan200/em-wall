@@ -597,6 +597,35 @@ func (s *xraySupervisor) noteMasterEdge(master string, demotion bool) {
 	}()
 }
 
+// latest returns the newest cell of every node in the pool master rides.
+func (t *poolTimeline) latest(master string) map[string]nodeCell {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, p := range t.pools {
+		for _, m := range p.masters {
+			if strings.EqualFold(m, master) && len(p.samples) > 0 {
+				return p.samples[len(p.samples)-1].nodes // never changed once recorded
+			}
+		}
+	}
+	return nil
+}
+
+// health is a node's state for the map. A node that lost some pings still
+// counts as up: on a lossy uplink every node does.
+func (c nodeCell) health() (string, int) {
+	switch c.state {
+	case ipc.PoolCellAlive, ipc.PoolCellFlaky:
+		return ipc.MapHopOK, c.rttMs
+	case ipc.PoolCellDead, ipc.PoolCellParked:
+		return ipc.MapHopDown, 0
+	}
+	return "", 0
+}
+
 // mapCarrierSamples is how many recent samples carriers sums bytes over:
 // two (~20s) so one quiet sample doesn't flip the busiest node.
 const mapCarrierSamples = 2

@@ -138,21 +138,20 @@ func (a *App) Leaks() (ipc.LeaksResult, error) {
 	return out, err
 }
 
-// Challenges lists sites whose bot check (Cloudflare, AWS WAF) leaves by
-// another exit than the site (daemon/challengewatch.go).
+// Challenges lists visited sites that ask for a bot check (Cloudflare, AWS
+// WAF), and the rules that block one (daemon/challengewatch.go).
 func (a *App) Challenges() (ipc.ChallengesResult, error) {
 	var out ipc.ChallengesResult
 	err := a.call(ipc.MethodChallengesList, nil, &out)
 	return out, err
 }
 
-// FixChallenge puts a site and its bot check on one exit: side "site"
-// moves the site's rule, "challenge" moves the provider's challenge hosts.
-func (a *App) FixChallenge(ruleID int64, provider, side string, ackExits bool) (ipc.ChallengesFixResult, error) {
-	var out ipc.ChallengesFixResult
-	err := a.call(ipc.MethodChallengesFix, ipc.ChallengesFixParams{
-		RuleID: ruleID, Provider: provider, Side: side, AckExits: ackExits,
-	}, &out)
+// Calls reports which way Google Meet and Teams call media goes
+// (daemon/calls.go). check starts a new measurement; poll until Checking is
+// false. The switches are settings (ipc.SettingCallsMeet, SettingCallsTeams).
+func (a *App) Calls(check bool) (ipc.CallsResult, error) {
+	var out ipc.CallsResult
+	err := a.call(ipc.MethodCallsStatus, ipc.CallsStatusParams{Check: check}, &out)
 	return out, err
 }
 
@@ -1046,8 +1045,18 @@ func (a *App) GroupsSyncTag(key string) error {
 
 // ---- World map ----
 
-func (a *App) MapPaths(group, iface string) (ipc.MapPathsResult, error) {
+// MapPaths is what the map draws now. direct adds the connections apps make
+// without a proxy.
+func (a *App) MapPaths(direct bool) (ipc.MapPathsResult, error) {
 	var out ipc.MapPathsResult
-	err := a.call(ipc.MethodMapPaths, ipc.MapPathsParams{Group: group, Iface: iface}, &out)
+	err := a.call(ipc.MethodMapPaths, ipc.MapPathsParams{Direct: direct}, &out)
+	return out, err
+}
+
+// MapHistory is the map's last 30 minutes; since (unix seconds) asks only
+// for what came after it.
+func (a *App) MapHistory(since int64) (ipc.MapHistoryResult, error) {
+	var out ipc.MapHistoryResult
+	err := a.call(ipc.MethodMapHistory, ipc.MapHistoryParams{Since: since}, &out)
 	return out, err
 }

@@ -41,8 +41,9 @@ Commands:
   health                    connection health: failures, setup time, upstreams
   health pools [master]     per-node timeline of each master's subscription pool
   leaks                     connections that bypass a route rule
-  challenges                sites whose bot check leaves by another exit
-  challenges fix <id> <provider> site|challenge
+  challenges                visited sites that ask for a bot check
+  calls                     which way Google Meet and Teams calls go
+  calls meet|teams on|off   send them direct when that is faster
                             put a site and its bot check on one exit
   rules list                list stored rules
   rules add <pattern>       add a rule
@@ -107,6 +108,8 @@ func run(args []string, out, errOut io.Writer) int {
 		return a.cmdHealth(rest[1:])
 	case "leaks", "leak":
 		return a.cmdLeaks(rest[1:])
+	case "calls", "call":
+		return a.cmdCalls(rest[1:])
 	case "challenges", "challenge":
 		return a.cmdChallenges(rest[1:])
 	case "on", "resume":

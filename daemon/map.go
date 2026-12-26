@@ -18,7 +18,8 @@ import (
 
 // World map: live proxied flows, hop by hop.
 //
-// map.paths turns the open splices in liveConns into paths a map can draw:
+// map.paths turns the open splices and UDP flows (QUIC, calls) in liveConns
+// into paths a map can draw:
 // you → pool node (master entries only) → the entry's server → its measured
 // exit (when that is a different machine) → the destination. Connections
 // sharing a group, binding, upstream, pool node and destination city fold
@@ -48,6 +49,21 @@ var fakeIPPrefix = netip.MustParsePrefix(dnsproxy.DefaultFakeIPv4CIDR)
 // mapGroup is the group a flow is drawn as.
 type mapGroup struct{ key, name, color string }
 
+// callGroups is how a call is drawn: apart from the service's other
+// traffic, with the service's icon.
+var callGroups = map[string]mapGroup{
+	callServiceMeet:  {"google", "Meet call", "#00ac47"},
+	callServiceTeams: {"microsoft", "Teams call", "#7b83eb"},
+}
+
+// drawnGroup is the group a flow of g is drawn as when it is call's media.
+func drawnGroup(g mapGroup, call string) mapGroup {
+	if c, ok := callGroups[call]; ok {
+		return c
+	}
+	return g
+}
+
 // mapRule is what the map needs of one stored rule.
 type mapRule struct {
 	iface string
@@ -69,6 +85,8 @@ type mapPoolNode struct {
 	key, label, host string
 	share            float64
 	picks            int
+	state            string // ipc.MapHop*, "" = not measured
+	ms               int
 }
 
 // mapEnv is everything the map reads from the rest of the daemon. Every
@@ -79,6 +97,9 @@ type mapEnv interface {
 	// poolCarriers returns name's pool nodes, most picked (else busiest)
 	// first; nil when name is not a master or its pool has no data.
 	poolCarriers(name string) []mapPoolNode
+	// health is name's last check: ipc.MapHop* ("" = not measured) and its
+	// answer time in ms (0 = unknown).
+	health(name string) (state string, ms int)
 	exitIP(name string) string // measured exit IP, "" = unknown
 	publicIP() string          // "" = unknown
 	// resolve returns a server's address from cache (an IP literal as
@@ -136,6 +157,9 @@ func buildMapFlows(conns []liveFlow, env mapEnv, loc geo.Locator, p ipc.MapPaths
 	buckets := map[string]*flowBucket{}
 	carriersOf := map[string][]mapPoolNode{} // per upstream, once per call
 	for _, c := range conns {
+		if isDirectUpstream(c.name) {
+			continue // a bot check leaving direct with its site: no proxied path to draw
+		}
 		r, _ := env.rule(c.flow.RuleID)
 		if p.Group != "" && r.group.key != p.Group {
 			continue
@@ -158,12 +182,13 @@ func buildMapFlows(conns []liveFlow, env mapEnv, loc geo.Locator, p ipc.MapPaths
 		if destOK {
 			dl, located = loc.Locate(dest)
 		}
-		key := strings.Join([]string{r.group.key, r.iface, c.name, poolKey, dl.Country, dl.City}, "\x00")
+		key := strings.Join([]string{r.group.key, r.iface, c.name, poolKey, dl.Country, dl.City, c.flow.Call}, "\x00")
 		b := buckets[key]
 		if b == nil {
+			g := drawnGroup(r.group, c.flow.Call)
 			b = &flowBucket{
 				dto: ipc.MapFlowDTO{
-					Group: r.group.key, GroupName: r.group.name, GroupColor: r.group.color,
+					Group: g.key, GroupName: g.name, GroupColor: g.color, Call: c.flow.Call,
 					Iface: r.iface, Upstream: env.upstream(c.name).display,
 				},
 				name: c.name, carriers: carriers, hosts: map[string]int64{},
@@ -171,6 +196,9 @@ func buildMapFlows(conns []liveFlow, env mapEnv, loc geo.Locator, p ipc.MapPaths
 			buckets[key] = b
 		}
 		b.dto.Conns++
+		if c.flow.quic() {
+			b.dto.Quic++
+		}
 		b.dto.RateUp += c.rateUp
 		b.dto.RateDown += c.rateDown
 		b.dto.BytesUp += c.up
@@ -231,7 +259,7 @@ func buildMapFlows(conns []liveFlow, env mapEnv, loc geo.Locator, p ipc.MapPaths
 }
 
 func flowSortKey(f ipc.MapFlowDTO) string {
-	k := f.Group + "\x00" + f.Iface + "\x00" + f.Upstream
+	k := f.Group + "\x00" + f.Call + "\x00" + f.Iface + "\x00" + f.Upstream
 	if n := len(f.Hops); n > 0 {
 		k += "\x00" + f.Hops[n-1].Country + "\x00" + f.Hops[n-1].City
 	}
@@ -262,7 +290,7 @@ func upstreamHops(name string, carriers []mapPoolNode, env mapEnv, loc geo.Locat
 		// Certain only when the access log shows this node taking nearly
 		// every recent pick; bytes alone can't say who xray picks next.
 		sure := n.picks >= accessDominanceMin && n.share >= accessDominance
-		pool := ipc.MapHopDTO{Role: ipc.MapHopPool, Label: n.label, Host: n.host, Uncertain: !sure}
+		pool := ipc.MapHopDTO{Role: ipc.MapHopPool, Label: n.label, Host: n.host, Uncertain: !sure, State: n.state, Ms: n.ms}
 		if a, ok := env.resolve(n.host); ok && n.host != "" {
 			placeHop(&pool, a, loc)
 		}
@@ -281,6 +309,7 @@ func upstreamHops(name string, carriers []mapPoolNode, env mapEnv, loc geo.Locat
 
 	u := env.upstream(name)
 	server := ipc.MapHopDTO{Role: ipc.MapHopServer, Label: u.display, Host: u.serverHost}
+	server.State, server.Ms = env.health(name)
 	var serverIP netip.Addr
 	if u.serverHost != "" {
 		if a, ok := env.resolve(u.serverHost); ok {

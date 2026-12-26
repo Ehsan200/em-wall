@@ -303,3 +303,56 @@ func TestHandleUDP_HealthyFlowIsNotReassociated(t *testing.T) {
 		}
 	}
 }
+
+// A flow can end while its replacement association is still being set up.
+// The late association must be closed: nothing else would ever close it.
+func TestHandleUDP_ClosesAssociationThatComesTooLate(t *testing.T) {
+	compressUDPTimers(t)
+	_, deadPort := startStubSOCKS5UDP(t, false)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	relay, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = relay.Close() })
+	asked, answer, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		close(asked)
+		<-answer
+		if stubServeAssociate(c, relay.LocalAddr().(*net.UDPAddr)) != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, c) // until em-wall closes it
+		close(closed)
+	}()
+
+	fakeIP := net.IPv4(198, 18, 0, 10)
+	pf := udpTestForwarder(t, fakeIP, "example.com", []string{"dead", "slow"},
+		map[string]int{"dead": deadPort, "slow": ln.Addr().(*net.TCPAddr).Port})
+	client, done := startFlow(t, pf, fakeIP, 51003)
+	pump(t, client)
+
+	select {
+	case <-asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the flow never tried the second proxy")
+	}
+	_ = client.Close()
+	<-done
+	close(answer)
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the association set up after the flow ended was left open")
+	}
+}

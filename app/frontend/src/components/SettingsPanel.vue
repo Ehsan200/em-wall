@@ -17,6 +17,22 @@ import ImportDialog from './ImportDialog.vue';
 import UpdateSettings from './UpdateSettings.vue';
 import GeoSettings from './GeoSettings.vue';
 import SuggestSettings from './SuggestSettings.vue';
+import CallSettings from './CallSettings.vue';
+import { onTourView } from '../tour';
+
+// Only the visible tab is mounted, so a hidden card doesn't poll. Unsaved
+// input (fallback DNS, uninstall confirmation) lives here and survives a
+// tab change.
+type View = 'dns' | 'calls' | 'groups' | 'app' | 'install';
+const TABS: { id: View; label: string }[] = [
+  { id: 'dns', label: 'DNS' },
+  { id: 'calls', label: 'Calls' },
+  { id: 'groups', label: 'Suggestions & geo' },
+  { id: 'app', label: 'App' },
+  { id: 'install', label: 'Install' },
+];
+const view = ref<View>('dns');
+onTourView('settings', (v) => { view.value = v as View; });
 
 // focusReinstallSeq is bumped by the parent when the user clicks the
 // version-mismatch banner's "Reinstall daemon" button. Each bump scrolls
@@ -167,6 +183,7 @@ const reinstallFlash = ref<boolean>(false);
 let flashTimer: number | undefined;
 
 async function flashReinstall() {
+  view.value = 'install';
   await nextTick(); // ensure the card is in the DOM before scrolling
   reinstallCard.value?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   // Re-arm the CSS animation: drop the class, let it paint, re-add.
@@ -362,10 +379,14 @@ onUnmounted(() => {
 <template>
   <div class="panel">
     <h2>Settings</h2>
+    <div class="row" style="gap: 4px; padding: 0; border-bottom: 1px solid var(--border); margin: 0 -2px 16px" data-tour="settings-tabs">
+      <button v-for="t in TABS" :key="t.id" class="subtab" :class="{ active: view === t.id }" @click="view = t.id">{{ t.label }}</button>
+    </div>
     <div v-if="error" class="error">{{ error }}</div>
 
     <div class="col" style="max-width: 820px; gap: 20px">
 
+      <template v-if="view === 'dns'">
       <!-- Hijack panel -->
       <div data-tour="settings-hijack" class="col" style="gap: 10px; padding: 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px">
         <div class="row" style="justify-content: space-between">
@@ -426,8 +447,26 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <GeoSettings />
-      <SuggestSettings />
+      <!-- Encrypted DNS toggle -->
+      <div data-tour="settings-doh" class="col" style="gap: 8px; padding: 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px">
+        <label class="row" style="justify-content: space-between">
+          <div class="col" style="gap: 4px">
+            <strong>Block encrypted DNS (DoH/DoT)</strong>
+            <span class="muted" style="font-size: 12px">
+              Drops TCP/853 (DoT) and TCP/443 to known DoH endpoints. Forces
+              apps that use encrypted DNS — like Chrome's Secure DNS — to fall
+              back to the system resolver, so this firewall can see them.
+            </span>
+            <span class="muted" style="font-size: 11px">
+              Trade-off: your queries become visible to your ISP again.
+            </span>
+          </div>
+          <label class="toggle" :class="{ stale: !settingsLoaded }" @click.prevent="toggleEncrypted">
+            <input type="checkbox" :checked="blockEncrypted" :disabled="busy || !settingsLoaded" />
+            <span class="track"></span>
+          </label>
+        </label>
+      </div>
 
       <!-- Fallback DNS servers -->
       <div class="col" style="gap: 10px; padding: 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px">
@@ -466,28 +505,18 @@ onUnmounted(() => {
           <span v-if="fallbackError" class="error" style="margin: 0">{{ fallbackError }}</span>
         </div>
       </div>
+      </template>
 
-      <!-- Encrypted DNS toggle -->
-      <div data-tour="settings-doh" class="col" style="gap: 8px; padding: 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px">
-        <label class="row" style="justify-content: space-between">
-          <div class="col" style="gap: 4px">
-            <strong>Block encrypted DNS (DoH/DoT)</strong>
-            <span class="muted" style="font-size: 12px">
-              Drops TCP/853 (DoT) and TCP/443 to known DoH endpoints. Forces
-              apps that use encrypted DNS — like Chrome's Secure DNS — to fall
-              back to the system resolver, so this firewall can see them.
-            </span>
-            <span class="muted" style="font-size: 11px">
-              Trade-off: your queries become visible to your ISP again.
-            </span>
-          </div>
-          <label class="toggle" :class="{ stale: !settingsLoaded }" @click.prevent="toggleEncrypted">
-            <input type="checkbox" :checked="blockEncrypted" :disabled="busy || !settingsLoaded" />
-            <span class="track"></span>
-          </label>
-        </label>
-      </div>
+      <template v-if="view === 'calls'">
+      <CallSettings />
+      </template>
 
+      <template v-if="view === 'groups'">
+      <GeoSettings />
+      <SuggestSettings />
+      </template>
+
+      <template v-if="view === 'app'">
       <UpdateSettings />
 
       <!-- Display timezone -->
@@ -517,6 +546,28 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <!-- Backup & restore -->
+      <div data-tour="settings-backup" class="col" style="gap: 10px; padding: 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px">
+        <div class="row" style="justify-content: space-between; align-items: flex-start; gap: 16px">
+          <div class="col" style="gap: 4px; flex: 1">
+            <strong>Backup &amp; restore</strong>
+            <span class="muted" style="font-size: 12px; line-height: 1.5">
+              Export your rules and custom groups to an encrypted file, or import
+              one. Files are always encrypted with a passphrase you choose; you'll
+              need that same passphrase to import. Importing only adds new entries —
+              existing rules and groups are left untouched.
+            </span>
+          </div>
+          <div class="row" style="gap: 6px; align-items: flex-start; flex-wrap: wrap; justify-content: flex-end">
+            <button @click="openExportAll">Export everything…</button>
+            <button @click="openExportChoose">Export by group…</button>
+            <button class="primary" @click="importOpen = true">Import…</button>
+          </div>
+        </div>
+      </div>
+      </template>
+
+      <template v-if="view === 'install'">
       <!-- Reinstall daemon (recovery) -->
       <div ref="reinstallCard" :class="{ 'reinstall-flash': reinstallFlash }"
            class="col" style="gap: 10px; padding: 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px">
@@ -550,26 +601,6 @@ onUnmounted(() => {
               </template>
               <template v-else>Reinstalling…</template>
             </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Backup & restore -->
-      <div data-tour="settings-backup" class="col" style="gap: 10px; padding: 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px">
-        <div class="row" style="justify-content: space-between; align-items: flex-start; gap: 16px">
-          <div class="col" style="gap: 4px; flex: 1">
-            <strong>Backup &amp; restore</strong>
-            <span class="muted" style="font-size: 12px; line-height: 1.5">
-              Export your rules and custom groups to an encrypted file, or import
-              one. Files are always encrypted with a passphrase you choose; you'll
-              need that same passphrase to import. Importing only adds new entries —
-              existing rules and groups are left untouched.
-            </span>
-          </div>
-          <div class="row" style="gap: 6px; align-items: flex-start; flex-wrap: wrap; justify-content: flex-end">
-            <button @click="openExportAll">Export everything…</button>
-            <button @click="openExportChoose">Export by group…</button>
-            <button class="primary" @click="importOpen = true">Import…</button>
           </div>
         </div>
       </div>
@@ -664,7 +695,7 @@ onUnmounted(() => {
           </div>
         </template>
       </div>
-
+      </template>
     </div>
 
     <ExportDialog v-if="exportOpen"
@@ -679,3 +710,21 @@ onUnmounted(() => {
                   @done="onImportDone" />
   </div>
 </template>
+
+<style scoped>
+.subtab {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 8px 14px;
+  color: var(--text-dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+.subtab:hover { color: var(--text); }
+.subtab.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+</style>

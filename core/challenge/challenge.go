@@ -7,8 +7,8 @@
 // presented to the site. Both providers tie the result to the client's IP,
 // so if the site and the challenge hosts leave through different exits,
 // the site never accepts the result and the browser loops on "Just a
-// moment…". The daemon uses this package to spot such splits; it never
-// solves or bypasses a challenge.
+// moment…". The daemon uses this package to send the check out the way the
+// site went; it never solves or bypasses a challenge.
 //
 // Pure Go: no I/O, no OS calls.
 package challenge
@@ -24,15 +24,14 @@ type Provider struct {
 	Key string
 	// Name is shown to the user ("Cloudflare").
 	Name string
-	// Hosts are names the browser contacts while solving the challenge.
-	// The daemon asks the decision engine where each would go; a
-	// provider whose hosts are named per customer (AWS WAF's
-	// <id>.<region>.token.awswaf.com) lists representative names that the
-	// same rules match.
+	// Hosts are names the challenge can't be solved without: a rule that
+	// blocks one keeps the site closed. A provider whose hosts are named per
+	// customer (AWS WAF's <id>.<region>.token.awswaf.com) lists
+	// representative names that the same rules match.
 	Hosts []string
-	// FixPatterns are the rule patterns that make every challenge host of
-	// this provider follow one exit. Each Host is covered by one of them.
-	FixPatterns []string
+	// Patterns match every challenge host of this provider. Each Host is
+	// covered by one of them.
+	Patterns []string
 }
 
 // Provider keys.
@@ -48,8 +47,8 @@ var Providers = []Provider{
 		Name: "Cloudflare",
 		// The managed challenge's iframe, and the STUN server its check
 		// uses to read the client's address.
-		Hosts:       []string{"challenges.cloudflare.com", "stun.cloudflare.com"},
-		FixPatterns: []string{"challenges.cloudflare.com", "stun.cloudflare.com"},
+		Hosts:    []string{"challenges.cloudflare.com", "stun.cloudflare.com"},
+		Patterns: []string{"challenges.cloudflare.com", "stun.cloudflare.com"},
 	},
 	{
 		Key:  AWSWAF,
@@ -57,8 +56,8 @@ var Providers = []Provider{
 		// The challenge script and token endpoints live under per-customer
 		// names: <id>.<region>.token.awswaf.com, <id>.edge.sdk.awswaf.com,
 		// <id>.<region>.captcha.awswaf.com.
-		Hosts:       []string{"token.awswaf.com", "edge.sdk.awswaf.com", "captcha.awswaf.com"},
-		FixPatterns: []string{"*.awswaf.com"},
+		Hosts:    []string{"token.awswaf.com", "edge.sdk.awswaf.com", "captcha.awswaf.com"},
+		Patterns: []string{"*.awswaf.com"},
 	},
 }
 
@@ -74,8 +73,8 @@ func ByKey(k string) (Provider, bool) {
 
 // Detect reports the provider whose challenge a response is, if any. Only
 // an actual challenge counts, not a site merely served by the provider:
-// most of the web sits behind Cloudflare, and a site that never
-// challenges can't be broken by a split.
+// most of the web sits behind Cloudflare, and only a site that challenges
+// needs its check to follow it.
 //
 //   - Cloudflare marks a challenge page with "cf-mitigated: challenge".
 //   - AWS WAF answers a challenged request with
@@ -91,19 +90,25 @@ func Detect(h http.Header) (Provider, bool) {
 	return Provider{}, false
 }
 
-// IsChallengeHost reports whether name is one of any provider's challenge
-// hosts (covered by a FixPattern). Such names are the challenge, not a
-// site behind one.
-func IsChallengeHost(name string) bool {
+// ForHost returns the provider whose challenge runs on name, if any. Such a
+// name is the challenge, not a site behind one.
+func ForHost(name string) (Provider, bool) {
 	name = normalize(name)
 	for _, p := range Providers {
-		for _, fp := range p.FixPatterns {
-			if Covers(fp, name) {
-				return true
+		for _, pat := range p.Patterns {
+			if Covers(pat, name) {
+				return p, true
 			}
 		}
 	}
-	return false
+	return Provider{}, false
+}
+
+// IsChallengeHost reports whether name is one of any provider's challenge
+// hosts.
+func IsChallengeHost(name string) bool {
+	_, ok := ForHost(name)
+	return ok
 }
 
 // Covers reports whether every name pattern inner matches is also matched

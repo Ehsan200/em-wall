@@ -23,57 +23,6 @@ import (
 	"github.com/ehsan/em-wall/core/xray"
 )
 
-// reconcileIPRoutes makes the kernel's static routes match the enabled
-// IP/CIDR route rules, so each destination is pinned to the right egress.
-// proxy:/xray: rules route to the daemon's utun (the netstack handler then
-// dials the chosen upstream); a literal-interface rule routes straight to
-// that interface. An allow rule nested in a routed range is a direct
-// exception, so the range is installed with the exception cut out
-// (rules.RoutePlan); without that the exception's packets would still land
-// in the utun and be dropped there. It is a full sync: routes no rule wants
-// any more, including pieces of a range whose exceptions changed, are
-// removed. Safe to call after every rule change. Best-effort: a single route
-// failure is logged, not fatal.
-func (d *handlerDeps) reconcileIPRoutes(ctx context.Context) {
-	if d.router == nil || d.routesOff() {
-		return
-	}
-	rs, err := d.store.List(ctx)
-	if err != nil {
-		log.Printf("em-walld: reconcile IP routes: list rules: %v", err)
-		return
-	}
-	// Rules bound to an outbound set carry an indirect interface; resolve
-	// it here the same way decision.Engine does for the DNS path,
-	// otherwise a set-bound IP/CIDR rule would try to route via the
-	// literal string "xrayset:NAME".
-	rs = d.expandRuleIfaces(ctx, rs)
-	plan := rules.RoutePlan(rs)
-	var want []routing.StaticRoute
-	for _, r := range rs {
-		pieces, ok := plan[r.ID]
-		if !ok {
-			continue
-		}
-		iface := r.Interface
-		if proxy.IsProxyInterface(iface) || xray.IsXrayInterface(iface) {
-			if d.proxyTun == "" {
-				continue // proxy routing disabled (utun didn't open)
-			}
-			iface = d.proxyTun
-		}
-		if iface == "" {
-			continue
-		}
-		for _, p := range pieces {
-			want = append(want, routing.StaticRoute{Dest: p.Dest, Iface: iface, RuleID: r.ID})
-		}
-	}
-	if err := d.router.SyncStatic(ctx, want); err != nil {
-		log.Printf("em-walld: reconcile IP routes: %v", err)
-	}
-}
-
 // restoreRules re-creates rules the UI deleted moments ago (Undo). Each is
 // validated like rules.add; a rule that can't come back — its pattern
 // exists again, or the proxy/entry/set it named is gone — is reported in
@@ -152,7 +101,7 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 			ExitWarnings:      d.subExits.Warnings(ctx),
 			Power:             powerName(d.mode()),
 			Leaks:             d.leaks.count(),
-			ChallengeSplits:   d.challenges.count(ctx),
+			ChallengesBlocked: d.challenges.blockedCount(),
 		}, nil
 	})
 
@@ -161,18 +110,22 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 	})
 
 	s.Handle(ipc.MethodChallengesList, func(ctx context.Context, _ json.RawMessage) (any, error) {
-		return d.challenges.list(ctx), nil
+		return d.challenges.list(), nil
 	})
 
-	s.Handle(ipc.MethodChallengesFix, func(ctx context.Context, raw json.RawMessage) (any, error) {
-		var p ipc.ChallengesFixParams
-		if err := json.Unmarshal(raw, &p); err != nil {
-			return nil, err
+	s.Handle(ipc.MethodCallsStatus, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p ipc.CallsStatusParams
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return nil, err
+			}
 		}
-		if d.challenges == nil {
-			return nil, fmt.Errorf("challenge check is not running")
+		if p.Check {
+			// In the background: it takes seconds, and the app sends all its
+			// calls over one connection.
+			d.calls.kick()
 		}
-		return d.challenges.fix(ctx, p)
+		return d.calls.status(), nil
 	})
 
 	s.Handle(ipc.MethodPowerSet, func(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -413,8 +366,7 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 			return nil, err
 		}
 		_ = d.engine.Reload(ctx)
-		// Deleting a direct exception must close its hole in the range
-		// around it, or that traffic keeps leaving direct.
+		// A deleted rule's prefix may be another rule's too, or a call range.
 		d.reconcileIPRoutes(ctx)
 		return map[string]any{"ok": true}, nil
 	})
@@ -450,9 +402,15 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 				return nil, fmt.Errorf("unknown timezone %q", p.Value)
 			}
 		}
+		if p.Key == ipc.SettingCallsMeet || p.Key == ipc.SettingCallsTeams {
+			if p.Value != "true" && p.Value != "false" {
+				return nil, fmt.Errorf("%s must be true or false, got %q", p.Key, p.Value)
+			}
+		}
 		if err := d.store.SetSetting(ctx, p.Key, p.Value); err != nil {
 			return nil, err
 		}
+		d.calls.settingChanged(ctx, p.Key, p.Value)
 		// Side-effect: keep pf in sync with the toggle.
 		if p.Key == "block_encrypted_dns" && !d.paused() { // resume applies it
 			if err := d.pf.Sync(ctx, p.Value == "true"); err != nil {
@@ -608,7 +566,6 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 				MissingPatterns: ignored.filter(g.Key, missingGroupPatterns(pats, allRules)),
 				IgnoredPatterns: ignored.list(g.Key),
 				UsedBy:          usedByOrNil(pats, self),
-				DefaultAction:   g.DefaultAction,
 			})
 		}
 		// Append user-created groups after the curated registry.
@@ -797,8 +754,7 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 			touched = append(touched, r.ID)
 		}
 		_ = d.engine.Reload(ctx)
-		// Enabling installs a group's IP routes; toggling direct
-		// exceptions opens or closes their holes.
+		// Enabling a group installs its IP routes, disabling removes them.
 		d.reconcileIPRoutes(ctx)
 		return ipc.GroupsBulkResult{Affected: len(touched), RuleIDs: touched}, nil
 	})
@@ -906,7 +862,7 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 		// The "_xray_" prefix is reserved for supervisor-managed rows.
 		// Refusing it here keeps the user from shadowing or colliding
 		// with an entry the daemon will recreate on next Reconcile.
-		if xray.IsInternalProxyName(strings.ToLower(strings.TrimSpace(p.Name))) {
+		if n := strings.ToLower(strings.TrimSpace(p.Name)); xray.IsInternalProxyName(n) || isDirectUpstream(n) {
 			return nil, fmt.Errorf("proxy name %q is reserved", p.Name)
 		}
 		added, err := d.proxyStore.Add(ctx, proxy.Proxy{
@@ -935,6 +891,9 @@ func registerHandlers(s *ipc.Server, d *handlerDeps) {
 		var oldName string
 		if existing, gerr := d.proxyStore.Get(ctx, p.ID); gerr == nil {
 			oldName = existing.Name
+		}
+		if isDirectUpstream(strings.ToLower(strings.TrimSpace(p.Name))) {
+			return nil, fmt.Errorf("proxy name %q is reserved", p.Name)
 		}
 		if err := d.proxyStore.Update(ctx, proxy.Proxy{
 			ID:       p.ID,

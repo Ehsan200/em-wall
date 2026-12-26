@@ -198,24 +198,18 @@ func TestGoogleMedia_SeedCoversMeetMediaIPs(t *testing.T) {
 	}
 }
 
-// google-meet is applied as direct inside google-media's routed ranges. Each
-// of its ranges must sit inside google-media's seed, or the direct rule
-// carves nothing and the range was never proxied to begin with.
-func TestGoogleMeet_RangesSitInsideGoogleMedia(t *testing.T) {
-	meet, media := FindByKey("google-meet"), FindByKey("google-media")
-	if meet == nil || media == nil {
-		t.Fatal("google-meet or google-media group missing")
+// Meet's media ranges must sit strictly inside google-media's: that group is
+// what sends them through a proxy, and what the call switch makes an
+// exception to.
+func TestGoogleMeetRangesSitInsideGoogleMedia(t *testing.T) {
+	media := FindByKey("google-media")
+	if media == nil {
+		t.Fatal("google-media group missing")
 	}
-	if meet.Dynamic != nil {
-		t.Fatal("google-meet must be a fixed list: Google publishes no feed for it")
-	}
-	if meet.DefaultAction != "allow" {
-		t.Errorf("google-meet exists to be applied as direct, DefaultAction = %q", meet.DefaultAction)
-	}
-	for _, p := range meet.Patterns {
+	for _, p := range GoogleMeetMediaRanges {
 		ip, n, err := net.ParseCIDR(p)
 		if err != nil || ip.To4() == nil {
-			t.Fatalf("pattern %q must be an IPv4 CIDR", p)
+			t.Fatalf("range %q must be an IPv4 CIDR", p)
 		}
 		inside := false
 		for _, m := range media.Patterns {
@@ -231,18 +225,12 @@ func TestGoogleMeet_RangesSitInsideGoogleMedia(t *testing.T) {
 	// Meet media addresses seen in practice.
 	for _, ip := range []string{"74.125.250.129", "74.125.250.253", "142.250.82.217", "142.250.82.208", "74.125.247.128"} {
 		covered := false
-		for _, p := range meet.Patterns {
+		for _, p := range GoogleMeetMediaRanges {
 			covered = covered || rules.MatchKey(p, ip)
 		}
 		if !covered {
-			t.Errorf("google-meet must cover %s", ip)
+			t.Errorf("the Meet ranges must cover %s", ip)
 		}
-	}
-	if gk, _, _ := GroupForKey("74.125.250.129"); gk != "google-meet" {
-		t.Errorf("Meet media must be attributed to google-meet, got %q", gk)
-	}
-	if gk, _, _ := GroupForKey("74.125.1.1"); gk != "google-media" {
-		t.Errorf("other Google addresses stay google-media, got %q", gk)
 	}
 }
 

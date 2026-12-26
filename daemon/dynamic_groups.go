@@ -265,7 +265,7 @@ func (d *handlerDeps) reconcileDynamicGroupRules(ctx context.Context, before, ne
 		}
 		p := normalizeGroupPattern(r.Pattern)
 		if _, owned := claimed[p]; owned {
-			// A fixed curated group (e.g. google-meet's direct ranges)
+			// A fixed curated group (e.g. telegram's ranges)
 			// owns this rule. Should the feed ever list the same prefix,
 			// the rule must not become this group's template, nor be
 			// deleted when the feed drops the prefix again.

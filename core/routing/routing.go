@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -35,6 +36,7 @@ const (
 type entry struct {
 	host      string
 	iface     string
+	gateway   string // set: the route goes via this next hop, not -interface
 	expiresAt time.Time
 	ruleID    int64
 	isNet     bool // route is a -net <cidr>, not a -host <ip>
@@ -128,18 +130,28 @@ func (m *Manager) Install(ctx context.Context, host, iface string, ttl time.Dura
 // Re-installing the same dest with a different interface replaces it.
 // Idempotent: an already-present kernel route is treated as success.
 func (m *Manager) InstallStatic(ctx context.Context, dest, iface string, ruleID int64) error {
-	if iface == "" {
+	return m.installStatic(ctx, StaticRoute{Dest: dest, Iface: iface, RuleID: ruleID})
+}
+
+func (m *Manager) installStatic(ctx context.Context, w StaticRoute) error {
+	if w.Iface == "" {
 		return fmt.Errorf("routing: empty interface")
 	}
-	dest, isNet, isV4, err := canonicalDest(dest)
+	dest, isNet, isV4, err := canonicalDest(w.Dest)
 	if err != nil {
 		return err
+	}
+	if strings.HasSuffix(dest, "/0") {
+		// The kernel's default route is this same entry. Adding ours only
+		// reports "File exists", and removing it later would delete the
+		// machine's default route.
+		return fmt.Errorf("routing: %s is the default route, em-wall can't take it over", dest)
 	}
 
 	m.mu.Lock()
 	prev, had := m.routes[dest]
 	m.mu.Unlock()
-	if had && prev.iface != iface {
+	if had && (prev.iface != w.Iface || prev.gateway != w.Gateway) {
 		_ = m.removeOne(ctx, dest, prev.isV4, prev.isNet)
 	}
 
@@ -152,21 +164,32 @@ func (m *Manager) InstallStatic(ctx context.Context, dest, iface string, ruleID 
 	} else {
 		args = append(args, "-host", dest)
 	}
-	args = append(args, "-interface", iface)
+	if w.Gateway != "" {
+		args = append(args, w.Gateway)
+	} else {
+		args = append(args, "-interface", w.Iface)
+	}
 
 	out, err := m.runner.Run(ctx, "/sbin/route", args...)
-	if err != nil && !looksLikeAlreadyExists(out) {
-		return fmt.Errorf("route add %s via %s: %w (%s)", dest, iface, err, out)
+	exists := err != nil && looksLikeAlreadyExists(out)
+	if exists && w.Gateway != "" && !had {
+		// Not ours: a VPN may route this range itself. A gateway route is
+		// an optimization or an exception, never worth taking that over.
+		return fmt.Errorf("route add %s via %s: another route for it exists", dest, w.Gateway)
+	}
+	if err != nil && !exists {
+		return fmt.Errorf("route add %s via %s: %w (%s)", dest, w.via(), err, out)
 	}
 
 	m.mu.Lock()
 	m.routes[dest] = entry{
-		host:   dest,
-		iface:  iface,
-		ruleID: ruleID,
-		isNet:  isNet,
-		isV4:   isV4,
-		static: true,
+		host:    dest,
+		iface:   w.Iface,
+		gateway: w.Gateway,
+		ruleID:  w.RuleID,
+		isNet:   isNet,
+		isV4:    isV4,
+		static:  true,
 	}
 	m.mu.Unlock()
 	return nil
@@ -190,38 +213,50 @@ func canonicalDest(dest string) (key string, isNet, isV4 bool, err error) {
 
 // StaticRoute is one route SyncStatic should hold.
 type StaticRoute struct {
-	Dest   string // bare IP (host route) or CIDR (network route)
-	Iface  string
-	RuleID int64
+	Dest  string // bare IP (host route) or CIDR (network route)
+	Iface string // the interface the packets leave by
+	// Gateway, when set, is the next hop on Iface. A range that must leave
+	// on the machine's own connection needs it: an -interface route on an
+	// Ethernet or Wi-Fi link would look for the destination on the LAN.
+	Gateway string
+	RuleID  int64
+}
+
+func (w StaticRoute) via() string {
+	if w.Gateway != "" {
+		return w.Gateway
+	}
+	return w.Iface
 }
 
 // SyncStatic makes the static routes exactly want: each is installed (or
-// moved to its interface), then every static route not in want is removed.
-// Installing first means a route being split into pieces never has a gap:
-// the pieces are more specific than the old route, so they take over before
-// it goes, and only the carved-out hole changes path. TTL routes from the
-// DNS path are never touched. Errors are per route and don't stop the rest;
-// the first is returned.
+// moved), then every static route not in want is removed. TTL routes from
+// the DNS path are never touched. Errors are per route and don't stop the
+// rest; the first is returned.
+//
+// Installing an already-present route again is a no-op, so a sync also puts
+// back a route something else removed.
 func (m *Manager) SyncStatic(ctx context.Context, want []StaticRoute) error {
 	keep := make(map[string]bool, len(want))
+	var failed []netip.Prefix // destinations that have no route of their own now
 	var firstErr error
 	for _, w := range want {
 		key, _, _, err := canonicalDest(w.Dest)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
+		if err == nil {
+			keep[key] = true
+			err = m.installStatic(ctx, w)
+			if p, ok := destPrefix(key); ok && err != nil {
+				failed = append(failed, p)
 			}
-			continue
 		}
-		keep[key] = true
-		if err := m.InstallStatic(ctx, w.Dest, w.Iface, w.RuleID); err != nil && firstErr == nil {
+		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	m.mu.Lock()
 	var stale []string
 	for key, e := range m.routes {
-		if e.static && !keep[key] {
+		if e.static && !keep[key] && !coversAny(key, failed) {
 			stale = append(stale, key)
 		}
 	}
@@ -232,6 +267,51 @@ func (m *Manager) SyncStatic(ctx context.Context, want []StaticRoute) error {
 		}
 	}
 	return firstErr
+}
+
+// coversAny reports whether the route key holds covers one of failed. Such a
+// route is kept although nothing wants it any more: it is what still carries
+// a destination whose own route would not install, and dropping it would send
+// that traffic out the default route. The next sync tries again.
+func coversAny(key string, failed []netip.Prefix) bool {
+	p, ok := destPrefix(key)
+	if !ok {
+		return false
+	}
+	for _, f := range failed {
+		if p.Bits() <= f.Bits() && p.Contains(f.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
+func destPrefix(key string) (netip.Prefix, bool) {
+	if p, err := netip.ParsePrefix(key); err == nil {
+		return p, true
+	}
+	if a, err := netip.ParseAddr(key); err == nil {
+		return netip.PrefixFrom(a, a.BitLen()), true
+	}
+	return netip.Prefix{}, false
+}
+
+// DeleteLeftover removes a gateway route a previous run left in the kernel.
+// A crash leaves those behind: utun routes vanish with their interface, but
+// a route through the machine's own gateway stays. Destinations this run
+// already manages are left alone.
+func (m *Manager) DeleteLeftover(ctx context.Context, dest string) error {
+	key, isNet, isV4, err := canonicalDest(dest)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	_, ours := m.routes[key]
+	m.mu.Unlock()
+	if ours || strings.HasSuffix(key, "/0") {
+		return nil
+	}
+	return m.removeOne(ctx, key, isV4, isNet)
 }
 
 // parseDest interprets dest as either a bare IP (ipnet nil) or a CIDR
@@ -274,7 +354,17 @@ func (m *Manager) Remove(ctx context.Context, host string) error {
 	if !ok {
 		return nil
 	}
-	return m.removeOne(ctx, host, e.isV4, e.isNet)
+	err := m.removeOne(ctx, host, e.isV4, e.isNet)
+	if err != nil {
+		// Still in the kernel: keep track of it, so the next sweep, sync or
+		// flush tries again instead of leaving it there for good.
+		m.mu.Lock()
+		if _, taken := m.routes[host]; !taken {
+			m.routes[host] = e
+		}
+		m.mu.Unlock()
+	}
+	return err
 }
 
 // RemoveByRule flushes every route that was installed on behalf of ruleID.
@@ -338,6 +428,7 @@ func (m *Manager) Active() []ActiveRoute {
 		out = append(out, ActiveRoute{
 			Host:      e.host,
 			Interface: e.iface,
+			Gateway:   e.gateway,
 			ExpiresAt: e.expiresAt,
 			RuleID:    e.ruleID,
 		})
@@ -348,6 +439,7 @@ func (m *Manager) Active() []ActiveRoute {
 type ActiveRoute struct {
 	Host      string
 	Interface string
+	Gateway   string // next hop; "" for a route straight to Interface
 	ExpiresAt time.Time
 	RuleID    int64
 }

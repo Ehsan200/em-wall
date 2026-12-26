@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,7 +15,6 @@ import (
 	"github.com/ehsan/em-wall/core/geo"
 	"github.com/ehsan/em-wall/core/groups"
 	"github.com/ehsan/em-wall/core/ipc"
-	"github.com/ehsan/em-wall/core/proxy"
 	"github.com/ehsan/em-wall/core/xray"
 	"github.com/miekg/dns"
 )
@@ -30,6 +30,15 @@ func registerMapHandlers(s *ipc.Server, d *handlerDeps) {
 			}
 		}
 		return svc.paths(ctx, p), nil
+	})
+	s.Handle(ipc.MethodMapHistory, func(ctx context.Context, raw json.RawMessage) (any, error) {
+		var p ipc.MapHistoryParams
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return nil, err
+			}
+		}
+		return svc.history(ctx, p), nil
 	})
 }
 
@@ -76,7 +85,8 @@ type mapService struct {
 
 func newMapService(d *handlerDeps) *mapService {
 	m := &mapService{d: d, now: time.Now, direct: newDirectSampler()}
-	m.dialVia = m.dialViaUpstream
+	m.direct.place = newUDPPlacer()
+	m.dialVia = d.dialThrough
 	m.res = newHostResolver(m.lookupHost, d.bgContext)
 	m.dest = newHostResolver(m.lookupDest, d.bgContext)
 	return m
@@ -85,33 +95,74 @@ func newMapService(d *handlerDeps) *mapService {
 func (m *mapService) paths(ctx context.Context, p ipc.MapPathsParams) ipc.MapPathsResult {
 	now := m.now()
 	m.ensureCityData()
-	var live *liveConns
-	if m.d.xraySup != nil {
-		live = m.d.xraySup.live
-	}
+	live := m.live()
 	live.watch(now)
 	env := m.env(ctx, now)
-	var loc geo.Locator = noLocator{}
-	if m.d.geoDB != nil {
-		loc = m.d.geoDB
+	loc := m.locator()
+	you := youHop(env, loc)
+	res := ipc.MapPathsResult{
+		You:         you,
+		CityData:    m.hasCityData(),
+		GeneratedAt: now.UTC().Format(time.RFC3339),
+	}
+	direct := func(conns []directFlow) []ipc.MapFlowDTO {
+		return buildDirectFlows(conns, you, loc, dnsAnswers.name, newDirectGroups(env.defs))
 	}
 	if m.d.routesOff() {
 		// Nothing goes through a proxy while em-wall is off or blocks
 		// only; show what the machine connects to directly instead
 		// (map_direct.go).
-		return ipc.MapPathsResult{
-			Flows: buildDirectFlows(m.direct.sample(ctx, now), youHop(env, loc), loc,
-				dnsAnswers.name, newDirectGroups(env.defs)),
-			CityData:    m.hasCityData(),
-			Mode:        "direct",
-			GeneratedAt: now.UTC().Format(time.RFC3339),
+		res.Mode = "direct"
+		res.Flows = direct(m.direct.sample(ctx, now))
+		return res
+	}
+	res.Flows = buildMapFlows(live.flows(now), env, loc, p)
+	for _, name := range m.d.mapHist.downNow() {
+		res.Down = append(res.Down, serverHop(name, env, loc))
+	}
+	// A call em-wall itself sends direct (calls.go) shows even when the
+	// rest of the direct traffic is hidden.
+	if p.Direct || len(m.d.calls.directRanges()) > 0 {
+		conns := m.unrouted(m.direct.sample(ctx, now), env.rules)
+		if !p.Direct {
+			conns = slices.DeleteFunc(conns, func(c directFlow) bool { return c.call == "" })
 		}
+		res.Flows = append(res.Flows, direct(conns)...)
 	}
-	return ipc.MapPathsResult{
-		Flows:       buildMapFlows(live.flows(now), env, loc, p),
-		CityData:    m.hasCityData(),
-		GeneratedAt: now.UTC().Format(time.RFC3339),
+	return res
+}
+
+// live is the registry of open proxied connections; nil without xray.
+func (m *mapService) live() *liveConns {
+	if m.d.xraySup == nil {
+		return nil
 	}
+	return m.d.xraySup.live
+}
+
+func (m *mapService) locator() geo.Locator {
+	if m.d.geoDB == nil {
+		return noLocator{}
+	}
+	return m.d.geoDB
+}
+
+// unrouted keeps the sockets that go out directly while em-wall is on: not
+// the ones it routes into its own tunnel or a rule's interface, and not
+// leaks, which the map draws from leaks.list.
+func (m *mapService) unrouted(conns []directFlow, of map[int64]mapRule) []directFlow {
+	routed := map[string]bool{m.d.proxyTun: true}
+	for _, r := range of {
+		routed[r.iface] = true
+	}
+	out := conns[:0]
+	for _, c := range conns {
+		if (c.iface != "" && routed[c.iface]) || m.d.leaks.leaking(c) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // ensureCityData asks the geo updater to fetch the DB-IP files when they
@@ -159,6 +210,7 @@ func (m *mapService) env(ctx context.Context, now time.Time) *mapCallEnv {
 		env.timeline = sup.timeline
 	}
 	env.public = m.publicIPLocked(now)
+	env.standing = m.d.upstreamStanding()
 	return env
 }
 
@@ -213,9 +265,16 @@ func (m *mapService) loadRules(ctx context.Context) (map[int64]mapRule, []mapGro
 // resolvers — the system resolver would be us. Only for hosts this machine
 // dials itself (entry servers, pool nodes); never for destinations.
 func (m *mapService) lookupHost(ctx context.Context, host, _ string) (netip.Addr, error) {
-	m.d.mu.Lock()
-	servers := splitCSV(m.d.upstream)
-	m.d.mu.Unlock()
+	return m.d.lookupUpstream(ctx, host)
+}
+
+// lookupUpstream resolves host at the resolvers em-wall forwards to, not
+// through the system resolver: that is em-wall itself, which answers a
+// routed name with a FakeIP.
+func (d *handlerDeps) lookupUpstream(ctx context.Context, host string) (netip.Addr, error) {
+	d.mu.Lock()
+	servers := splitCSV(d.upstream)
+	d.mu.Unlock()
 	if len(servers) == 0 {
 		servers = publicFallbackDNS
 	}
@@ -267,23 +326,6 @@ func (m *mapService) lookupDest(ctx context.Context, host, via string) (netip.Ad
 	return netip.Addr{}, lastErr
 }
 
-// dialViaUpstream returns a dialer through the proxy-store entry name (an
-// xray entry's hidden row or a plain proxy).
-func (m *mapService) dialViaUpstream(ctx context.Context, name string) (dialContext, error) {
-	if m.d.proxyStore == nil || name == "" {
-		return nil, errors.New("no upstream")
-	}
-	p, err := m.d.proxyStore.GetByName(ctx, name)
-	if err != nil {
-		return nil, err
-	}
-	d, err := proxy.NewDialer(p)
-	if err != nil {
-		return nil, err
-	}
-	return proxyDialContext(d), nil
-}
-
 // lookupAddr asks exchange for host's A, then AAAA, record; first wins.
 func lookupAddr(exchange func(*dns.Msg) (*dns.Msg, error), host string) (netip.Addr, error) {
 	for _, qt := range []uint16{dns.TypeA, dns.TypeAAAA} {
@@ -322,6 +364,7 @@ type mapCallEnv struct {
 	timeline *poolTimeline
 	access   *xrayAccessLog // balancer picks from xray's access log; nil-safe
 	public   string
+	standing map[string]ipc.MapHopDTO // upstream → State and Ms only
 }
 
 func (e *mapCallEnv) rule(id int64) (mapRule, bool) {
@@ -347,32 +390,71 @@ func (e *mapCallEnv) upstream(name string) mapUpstream {
 	return u
 }
 
+func (e *mapCallEnv) health(name string) (string, int) {
+	h := e.standing[name]
+	return h.State, h.Ms
+}
+
+// upstreamStanding is the latency tracker's current verdict per upstream.
+func (d *handlerDeps) upstreamStanding() map[string]ipc.MapHopDTO {
+	if d.latency == nil {
+		return nil
+	}
+	snap := d.latency.Snapshot()
+	out := make(map[string]ipc.MapHopDTO, len(snap))
+	for _, h := range snap {
+		s := ipc.MapHopDTO{State: ipc.MapHopOK, Ms: int(h.RTT.Milliseconds())}
+		switch {
+		case h.Suspect:
+			s.State = ipc.MapHopDown
+		case h.Open:
+			s.State = ipc.MapHopFlaky
+		case h.Samples == 0:
+			s.State = ""
+		}
+		out[h.Name] = s
+	}
+	return out
+}
+
 func (e *mapCallEnv) poolCarriers(name string) []mapPoolNode {
+	nodes := e.poolCarrierNodes(name)
+	if len(nodes) == 0 {
+		return nodes
+	}
+	cells := e.timeline.latest(e.entries[name].Name)
+	for i := range nodes {
+		nodes[i].state, nodes[i].ms = cells[nodes[i].key].health()
+	}
+	return nodes
+}
+
+func (e *mapCallEnv) poolCarrierNodes(name string) []mapPoolNode {
 	ent, ok := e.entries[name]
 	if !ok || strings.TrimSpace(ent.Dialer) == "" {
 		return nil
 	}
+	return slotCarriers(ent.Name, e.slots, e.access, e.timeline, func(k string) string { return nodeLabel(e.names, k) })
+}
+
+// slotCarriers lists the pool nodes carrying master, most picked (else
+// busiest) first; nil when it rides no loaded slot.
+func slotCarriers(master string, slots []xray.DialerSlot, access *xrayAccessLog, timeline *poolTimeline, label func(key string) string) []mapPoolNode {
 	hosts := map[string]string{}
 	var slot *xray.DialerSlot
-	for i, sl := range e.slots {
-		if !strings.EqualFold(sl.Master, ent.Name) && !containsFold(sl.Aliases, ent.Name) {
+	for i, sl := range slots {
+		if !strings.EqualFold(sl.Master, master) && !containsFold(sl.Aliases, master) {
 			continue
 		}
-		slot = &e.slots[i]
+		slot = &slots[i]
 		for _, mb := range sl.Members {
 			hosts[mb.Key] = xray.OutboundServerHost(string(mb.Outbound))
 		}
 	}
-	label := func(k string) string {
-		if l := e.names[k]; l != "" {
-			return l
-		}
-		return memberDisplayName(k)
-	}
 	// The access log names the node each new connection was handed to;
 	// prefer it to bytes, which only say who moved data in the last sample.
 	if slot != nil {
-		if picks, _ := e.access.slotPicks(*slot, accessRecent, 0); len(picks) > 0 {
+		if picks, _ := access.slotPicks(*slot, accessRecent, 0); len(picks) > 0 {
 			keyOf := slotTagKeys(*slot)
 			total := 0
 			for _, p := range picks {
@@ -392,7 +474,7 @@ func (e *mapCallEnv) poolCarriers(name string) []mapPoolNode {
 			}
 		}
 	}
-	keys, ok := e.timeline.carriers(ent.Name)
+	keys, ok := timeline.carriers(master)
 	if !ok || len(keys) == 0 {
 		return nil
 	}

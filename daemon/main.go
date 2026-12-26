@@ -115,6 +115,8 @@ func main() {
 	proxyTable := proxy.NewTable(60 * time.Second)
 	router := routing.New(nil)
 	proxyLatency := netprobe.NewLatencyTracker(proxyLatencyTTL)
+	deps := &handlerDeps{} // filled in below, before the DNS server starts
+	mapHist := newMapHistory(deps)
 	// Demotion and recovery are both worth a log line: "the internet got
 	// slow" is almost always one member of a multi-outbound binding going
 	// bad, and this is the only place that says so out loud.
@@ -129,17 +131,21 @@ func main() {
 					name, rate*100, samples)
 			}
 			xraySup.noteMasterEdge(displayUpstream(name), true)
+			mapHist.upstreamEdge(ipc.MapEventFlaky, name)
 			return
 		}
 		log.Printf("netprobe: upstream %q recovered — %.0f%% failures over last %d attempts", name, rate*100, samples)
+		mapHist.upstreamEdge(ipc.MapEventUp, name)
 	})
 	proxyLatency.OnSuspectChange(func(name string, suspect bool) {
 		if suspect {
 			log.Printf("netprobe: upstream %q down — ranked behind healthy members until it answers again", name)
 			xraySup.noteMasterEdge(displayUpstream(name), false)
+			mapHist.upstreamEdge(ipc.MapEventDown, name)
 			return
 		}
 		log.Printf("netprobe: upstream %q answering again — back in rotation", name)
+		mapHist.upstreamEdge(ipc.MapEventUp, name)
 	})
 	// The pool timeline shows each master's verdict next to the nodes it
 	// rides on (xray_timeline.go).
@@ -194,19 +200,22 @@ func main() {
 		defer proxyTunnel.Stop()
 	}
 	callWatch := newCallWatch(log.Printf)
+	// Bot checks leave by the exit of the site they guard
+	// (challengewatch.go). Sees site connections from the forwarder and
+	// direct answers via the tee.
+	challenges := newChallengeWatch()
+	challenges.exitKey = exits.lookup
+	challenges.open = liveConns.hasHost
 	if proxyFwd != nil {
 		proxyFwd.live = liveConns
 		proxyFwd.calls = callWatch
+		proxyFwd.checks = challenges
 	}
 
 	pf := pfctl.New(nil)
 	sysDNS := NewSystemDNS(nil)
 
 	logSink := newStoreLogSink(store)
-	// Bot-check splits (challengewatch.go): sees every answered name, from
-	// FakeIP answers via the log sink and forwarded answers via the tee.
-	challenges := newChallengeWatch()
-	logSink.challenge = challenges
 
 	// Pick upstream: stored setting > flag default. The setting is
 	// populated when the user clicks "Activate" in the UI, capturing
@@ -217,6 +226,7 @@ func main() {
 	dnsServer, err := dnsproxy.New(dnsproxy.Config{
 		Listen:       *listenAddr,
 		Decider:      engine,
+		Override:     deps.overrideDecision,
 		Forwarder:    fwd,
 		Routes:       router,
 		Interfaces:   dnsproxy.DefaultInterfaceChecker,
@@ -244,7 +254,7 @@ func main() {
 	activeSuggester.Store(sug)
 	// Subscription exit measurement (xray_subexit_probe.go).
 	subExits := newSubExitProber(xrayStore, store, xraySup.Running, log.Default())
-	deps := &handlerDeps{
+	*deps = handlerDeps{
 		geoDB:         geoDB,
 		store:         store,
 		proxyStore:    proxyStore,
@@ -271,14 +281,22 @@ func main() {
 		xrayLogDir:    *xrayLogDir,
 	}
 	deps.leaks = newLeakWatch(deps)
+	deps.mapHist = mapHist
 	deps.challenges = challenges
 	challenges.d = deps
+	deps.calls = newCallDirect(deps, callWatch)
+	deps.calls.load(context.Background())
+	callWatch.directSince = deps.calls.directSince
+	if proxyFwd != nil {
+		proxyFwd.dialDirect = deps.dialDirect
+	}
 	registerHandlers(ipcSrv, deps)
 
 	// Install kernel routes for any IP/CIDR route rules already in the
 	// store so their traffic is pinned to the proxy utun from boot,
 	// without waiting for a rule edit. Best-effort — a route failure must
 	// not block startup.
+	deps.dropLeftoverRoutes(context.Background())
 	deps.reconcileIPRoutes(context.Background())
 
 	// Restore pf state from settings. Default-on so fresh installs
@@ -317,7 +335,9 @@ func main() {
 	go runXrayAccessLog(ctx)
 	go liveConns.run(ctx)
 	go deps.leaks.run(ctx)
+	go deps.mapHist.run(ctx)
 	go deps.challenges.run(ctx)
+	go deps.calls.run(ctx)
 	logSinkDone := make(chan struct{})
 	go func() { defer close(logSinkDone); logSink.run(ctx) }()
 	go sug.run(ctx)
@@ -393,6 +413,9 @@ func main() {
 		proxyFwd.resetHealth()
 		proxyLatency.Reset()
 		go xraySup.ReturnParked(ctx)
+		deps.calls.networkChanged()
+		deps.mapHist.event(ipc.MapEventNetwork, "")
+		go deps.reconcileIPRoutes(ctx) // direct routes name the old router
 		select {
 		case probeNow <- struct{}{}:
 		default: // a round is already queued
@@ -750,7 +773,7 @@ func main() {
 		// deferred Stop().
 		proxyTunnel.Stop()
 	}
-	router.Flush(context.Background())
+	deps.flushRoutes(context.Background())
 
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
@@ -772,21 +795,27 @@ type handlerDeps struct {
 	xraySup    *xraySupervisor
 	subExits   *subExitProber  // nil-safe: no exit checks
 	leaks      *leakWatch      // nil-safe: no leak detection
-	challenges *challengeWatch // nil-safe: no bot-check split detection
+	challenges *challengeWatch // nil-safe: bot checks follow their own rules
+	calls      *callDirect     // nil-safe: call media follows the rules
+	mapHist    *mapHistory     // nil-safe: the map has no past
 	subFetch   *subFetcher
 	engine     *decision.Engine
 	router     *routing.Manager
-	pf         *pfctl.Manager
-	sysDNS     *SystemDNS
-	dnsServer  *dnsproxy.Server
-	latency    *netprobe.LatencyTracker // ranks multi-binding exit-IP probe order
-	connHealth *connStats               // proxied-connection health window; nil-safe
-	callWatch  *callWatch               // call media that went through a proxy; nil-safe
-	geoDB      *geo.DB                  // geosite/geoip/mmdb readers; never nil once wired
-	proxyTun   string                   // daemon-owned utun name; "" if proxy routing is disabled
-	listenAddr string
-	upstream   string
-	startedAt  time.Time
+	// routeMu serializes route syncs and flushes (iproutes.go).
+	routeMu     sync.Mutex
+	directSaved *string                      // what directRoutesSetting holds; nil = not read yet
+	uplinkFn    func(v6 bool) (uplink, bool) // nil = readUplink; tests set it
+	pf          *pfctl.Manager
+	sysDNS      *SystemDNS
+	dnsServer   *dnsproxy.Server
+	latency     *netprobe.LatencyTracker // ranks multi-binding exit-IP probe order
+	connHealth  *connStats               // proxied-connection health window; nil-safe
+	callWatch   *callWatch               // call media that went through a proxy; nil-safe
+	geoDB       *geo.DB                  // geosite/geoip/mmdb readers; never nil once wired
+	proxyTun    string                   // daemon-owned utun name; "" if proxy routing is disabled
+	listenAddr  string
+	upstream    string
+	startedAt   time.Time
 
 	// Reachability-probe target for proxies.test, parsed from the
 	// -proxy-test-target flag. host may be an IP literal or a DNS name.

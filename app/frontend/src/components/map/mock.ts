@@ -1,5 +1,5 @@
-// Dev-only sample data for the Map tab, used while map.paths has no real
-// backend (or to look at the panel without live proxied traffic).
+// Dev-only sample data for the Map tab, to look at it without live proxied
+// traffic.
 //
 // Enabled only in a dev build (import.meta.env.DEV), by any of:
 //   - URL query      ?mapMock=1            (e.g. http://localhost:34115/?mapMock=1)
@@ -10,10 +10,12 @@
 //   <N>         add synthetic flows up to N in total (perf check, e.g. 200)
 //   nocity      report cityData=false (country-precision banner)
 //   empty       no flows (empty state)
+//   direct      em-wall off: direct connections only
+//   call        a Meet call through a proxy and a Teams call going direct
 // A production build never imports this module (MapPanel loads it behind
 // an import.meta.env.DEV check, which Vite folds to false).
 
-import type { MapFlow, MapHop, MapResult } from './types';
+import type { Leak, MapFlow, MapHistoryResult, MapHop, MapResult } from './types';
 
 export const MOCK_DEFAULT = '';
 
@@ -21,6 +23,8 @@ export interface MockOptions {
   count: number;
   noCity: boolean;
   empty: boolean;
+  off: boolean;
+  call: boolean;
 }
 
 export function mockOptions(): MockOptions | null {
@@ -32,10 +36,12 @@ export function mockOptions(): MockOptions | null {
   } catch { /* storage blocked: fall back to the constant */ }
   raw = raw.trim().toLowerCase();
   if (!raw || raw === '0' || raw === 'off') return null;
-  const opts: MockOptions = { count: 0, noCity: false, empty: false };
+  const opts: MockOptions = { count: 0, noCity: false, empty: false, off: false, call: false };
   for (const part of raw.split(',').map((s) => s.trim())) {
     if (part === 'nocity') opts.noCity = true;
     else if (part === 'empty') opts.empty = true;
+    else if (part === 'direct') opts.off = true;
+    else if (part === 'call') opts.call = true;
     else if (/^\d+$/.test(part) && Number(part) > 1) opts.count = Number(part);
   }
   return opts;
@@ -77,7 +83,7 @@ const YOU = hop('you', 'This Mac', P.tehran, {
 
 function poolHop(label: string, place: Place, ip: string, alternatives: string[]): MapHop {
   return hop('pool', label, place, {
-    ip, asn: 24940, org: 'Hetzner Online GmbH', uncertain: true, alternatives,
+    ip, asn: 24940, org: 'Hetzner Online GmbH', uncertain: label !== 'de-fsn-11', alternatives, state: 'ok', ms: 48,
   });
 }
 
@@ -95,7 +101,7 @@ const SEEDS: Seed[] = [
       hops: [
         YOU,
         poolHop('de-fra-03', P.frankfurt, '88.198.41.17', ['de-fsn-11', 'de-fra-07']),
-        hop('server', 'ams-master', P.amsterdam, { host: 'ams1.example.net', ip: '185.107.56.12', asn: 60781, org: 'LeaseWeb Netherlands B.V.' }),
+        hop('server', 'ams-master', P.amsterdam, { state: 'ok', ms: 74, host: 'ams1.example.net', ip: '185.107.56.12', asn: 60781, org: 'LeaseWeb Netherlands B.V.' }),
         hop('exit', '89.38.98.144', P.amsterdam, { ip: '89.38.98.144', asn: 9009, org: 'M247 Europe SRL' }),
         hop('dest', 'spclient.wg.spotify.com', P.stockholm, { host: 'spclient.wg.spotify.com', ip: '78.31.8.101', asn: 8403, org: 'Spotify AB' }),
       ],
@@ -124,7 +130,7 @@ const SEEDS: Seed[] = [
       hosts: ['149.154.167.51'],
       hops: [
         YOU,
-        hop('server', 'tr1', P.turkey, { host: 'tr1.example.com', ip: '185.255.94.30', asn: 197328, org: 'Inetltd' }),
+        hop('server', 'tr1', P.turkey, { state: 'flaky', ms: 390, host: 'tr1.example.com', ip: '185.255.94.30', asn: 197328, org: 'Inetltd' }),
         hop('dest', 'Telegram DC4', P.amsterdam, { ip: '149.154.167.51', asn: 62041, org: 'Telegram Messenger Inc' }),
       ],
     },
@@ -134,12 +140,12 @@ const SEEDS: Seed[] = [
     base: 5.4e6,
     flow: {
       group: 'youtube', groupName: 'YouTube', groupColor: '#ff3045',
-      iface: 'xrayset:nj', upstream: 'us-nj-nap', conns: 12,
+      iface: 'xrayset:nj', upstream: 'us-nj-nap', conns: 12, quic: 5,
       hosts: ['rr3---sn-4g5e6nzz.googlevideo.com', 'www.youtube.com', 'i.ytimg.com', 'yt3.ggpht.com'],
       hops: [
         YOU,
         poolHop('de-fsn-11', P.falkenstein, '78.46.102.200', ['de-fra-03']),
-        hop('server', 'us-nj-nap', P.secaucus, { host: 'nj-nap.example.net', ip: '89.117.120.221', asn: 46562, org: 'Performive LLC' }),
+        hop('server', 'us-nj-nap', P.secaucus, { state: 'ok', ms: 162, host: 'nj-nap.example.net', ip: '89.117.120.221', asn: 46562, org: 'Performive LLC' }),
         hop('dest', 'rr3---sn-4g5e6nzz.googlevideo.com', P.ashburn, { host: 'rr3---sn-4g5e6nzz.googlevideo.com', ip: '173.194.140.8', asn: 15169, org: 'Google LLC' }),
       ],
     },
@@ -169,7 +175,7 @@ const SEEDS: Seed[] = [
       hops: [
         YOU,
         poolHop('de-fra-07', P.frankfurt, '88.198.41.33', ['de-fra-03', 'de-fsn-11']),
-        hop('server', 'ams-master', P.amsterdam, { host: 'ams1.example.net', ip: '185.107.56.12', asn: 60781, org: 'LeaseWeb Netherlands B.V.' }),
+        hop('server', 'ams-master', P.amsterdam, { state: 'ok', ms: 74, host: 'ams1.example.net', ip: '185.107.56.12', asn: 60781, org: 'LeaseWeb Netherlands B.V.' }),
         hop('dest', 'chatgpt.com', { country: '', countryName: '', city: '', lat: 0, lon: 0, precision: '' }, { host: 'chatgpt.com' }),
       ],
     },
@@ -219,37 +225,79 @@ const CENTROID: Record<string, [number, number]> = {
 const startedAt = Date.now();
 let synCache: { n: number; seeds: Seed[] } | null = null;
 
-export function mockPaths(opts: MockOptions): MapResult {
-  const now = Date.now();
-  if (opts.empty) return { flows: [], cityData: !opts.noCity, generatedAt: new Date(now).toISOString() };
-  let seeds = SEEDS;
-  const extra = Math.max(0, opts.count - SEEDS.length);
-  if (extra > 0) {
-    if (!synCache || synCache.n !== extra) synCache = { n: extra, seeds: synthetic(extra) };
-    seeds = [...SEEDS, ...synCache.seeds];
-  }
-  const t = (now - startedAt) / 1000;
-  const flows: MapFlow[] = seeds.map((s, i) => {
+const DIRECT: Seed[] = [
+  { base: 7.5e5, flow: { group: 'apple', groupName: 'Apple', groupColor: '#a2aaad', iface: 'direct', upstream: '', conns: 4, direct: true, apps: ['softwareupdated', 'App Store'],
+    hosts: ['swcdn.apple.com'], hops: [YOU, hop('dest', 'Apple Inc.', P.dubai, { ip: '17.253.1.1', org: 'Apple Inc.' })] } },
+  { base: 9e4, flow: { group: 'app:zoom.us', groupName: 'zoom.us', groupColor: '#5b7bd5', iface: 'direct', upstream: '', conns: 2, direct: true,
+    hosts: ['Zoom · 170.114.1.2'], hops: [YOU, hop('dest', 'Zoom', P.frankfurt, { ip: '170.114.1.2', org: 'Zoom' })] } },
+];
+
+const CALLS: Seed[] = [
+  { base: 3.2e5, flow: { group: 'google', groupName: 'Meet call', groupColor: '#00ac47', call: 'meet', iface: 'xrayset:eu', upstream: 'ams-master', conns: 1,
+    hosts: ['74.125.250.10'], hops: [YOU, hop('server', 'ams-master', P.amsterdam, { state: 'ok', ms: 74 }), hop('dest', '74.125.250.10', P.frankfurt, { ip: '74.125.250.10', org: 'Google LLC' })] } },
+  { base: 2.4e5, flow: { group: 'microsoft', groupName: 'Teams call', groupColor: '#7b83eb', call: 'teams', iface: 'direct', upstream: '', conns: 1, direct: true, apps: ['Microsoft Teams'],
+    hosts: ['Microsoft · 52.113.1.1'], hops: [YOU, hop('dest', 'Microsoft', P.dubai, { ip: '52.113.1.1', org: 'Microsoft' })] } },
+  { base: 1.1e5, flow: { group: 'app:WhatsApp', groupName: 'WhatsApp', groupColor: '#5fd07a', iface: 'direct', upstream: '', conns: 1, direct: true,
+    hosts: [], hops: [YOU, hop('dest', '', { country: '', countryName: '', city: '', lat: 0, lon: 0, precision: '' })] } },
+];
+
+function ratesAt(seeds: Seed[], t: number, noCity: boolean): MapFlow[] {
+  return seeds.map((s, i) => {
     // Rates wander so speeds and widths visibly change between polls.
-    const wobble = 0.55 + 0.45 * Math.sin(t / 7 + i * 1.7) + 0.15 * Math.sin(t / 2.3 + i);
+    const wobble = 0.55 + 0.45 * Math.sin(t / 27 + i * 1.7) + 0.15 * Math.sin(t / 6.3 + i);
     const down = Math.max(0, s.base * wobble);
-    const up = down * (0.04 + 0.02 * ((i % 5) / 5));
     let hops = s.flow.hops;
-    if (opts.noCity && hops) {
+    if (noCity && hops) {
       // Without city data every hop drops to its country's centroid.
       hops = hops.map((h) => {
         const c = CENTROID[h.country];
         return h.precision === 'city' && c ? { ...h, city: '', precision: 'country', lat: c[0], lon: c[1] } : h;
       });
     }
-    return {
-      ...s.flow,
-      hops,
-      rateDown: down,
-      rateUp: up,
-      bytesDown: Math.round(s.base * (40 + t)),
-      bytesUp: Math.round(s.base * (40 + t) * 0.05),
-    };
+    return { ...s.flow, hops, rateDown: down, rateUp: down * (0.04 + 0.02 * ((i % 5) / 5)), bytesDown: Math.round(s.base * 40), bytesUp: Math.round(s.base * 2) };
   });
-  return { flows, cityData: !opts.noCity, generatedAt: new Date(now).toISOString() };
+}
+
+function seedsFor(opts: MockOptions): Seed[] {
+  const extra = Math.max(0, opts.count - SEEDS.length);
+  if (opts.call) return [...SEEDS, CALLS[0]];
+  if (!extra) return SEEDS;
+  if (!synCache || synCache.n !== extra) synCache = { n: extra, seeds: synthetic(extra) };
+  return [...SEEDS, ...synCache.seeds];
+}
+
+const LA = hop('server', 'us-la-1', { country: 'US', countryName: 'United States', city: 'Los Angeles', lat: 34.05, lon: -118.24, precision: 'city' }, { state: 'down' });
+
+export function mockPaths(opts: MockOptions, direct: boolean): MapResult {
+  const base = { you: YOU, cityData: !opts.noCity, generatedAt: new Date().toISOString() };
+  if (opts.empty) return { ...base, flows: [] };
+  const t = Date.now() / 1000;
+  if (opts.off) return { ...base, mode: 'direct', flows: ratesAt(DIRECT, t, opts.noCity) };
+  return { ...base, down: [LA], flows: ratesAt([...seedsFor(opts), ...(direct ? DIRECT : []), ...(opts.call ? CALLS.slice(1, direct ? 3 : 2) : [])], t, opts.noCity) };
+}
+
+export function mockLeaks(opts: MockOptions): Leak[] {
+  if (opts.empty || opts.off) return [];
+  return [{ app: 'Telegram', ip: '149.154.167.51', org: 'Telegram Messenger Inc', kind: 'no-ip-rule', groupKey: 'telegram', groupName: 'Telegram',
+    rulePattern: '*.telegram.org', ruleIface: 'xray:tr1', suggest: '149.154.160.0/20', conns: 2, ...P.amsterdam, rateUp: 4e3, rateDown: 1.1e5 }];
+}
+
+// Half an hour in which New Jersey was out for a while and its apps moved
+// to Los Angeles.
+export function mockHistory(opts: MockOptions, since: number): MapHistoryResult {
+  const now = Math.floor(Date.now() / 10_000) * 10, out: MapHistoryResult = { paths: [], samples: [], events: [] };
+  const seeds = opts.empty || opts.off ? [] : seedsFor(opts), outFrom = startedAt / 1000 - 1000, outTo = outFrom + 480;
+  const moved = seeds.map((s) => (s.flow.upstream === 'us-nj-nap' ? { ...s, flow: { ...s.flow, upstream: 'us-la-1', hops: s.flow.hops!.map((h) => (h.role === 'server' ? { ...LA, state: 'ok' } : h)) } } : s));
+  const all = [...seeds, ...moved];
+  out.paths = all.map((s, i) => ({ id: i + 1, flow: { ...s.flow, rateUp: 0, rateDown: 0, bytesUp: 0, bytesDown: 0 } }));
+  for (let at = now - 1790; at <= now; at += 10) {
+    if (at <= since) continue;
+    const down = at > outFrom && at < outTo, flows = ratesAt(seeds, at, false);
+    out.samples!.push({ at, down: down ? [hop('server', 'us-nj-nap', P.secaucus, { state: 'down' })] : [],
+      flows: flows.map((f, i) => ({ id: (down ? moved[i] !== seeds[i] : false) ? seeds.length + i + 1 : i + 1, up: f.rateUp, down: f.rateDown, conns: f.conns })) });
+  }
+  for (const [at, kind, name] of [[outFrom - 160, 'flaky', 'us-nj-nap'], [outFrom, 'down', 'us-nj-nap'], [outTo, 'up', 'us-nj-nap'], [startedAt / 1000 - 180, 'leak', 'Telegram']] as const) {
+    if (at > since) out.events!.push({ at, kind, name });
+  }
+  return out;
 }

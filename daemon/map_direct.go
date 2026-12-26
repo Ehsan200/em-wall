@@ -42,12 +42,21 @@ type directConn struct {
 	iface   string // the interface the socket leaves by ("en0", "utun5")
 	remote  netip.Addr
 	in, out int64 // cumulative bytes
+	udp     bool
+	port    uint16 // remote port
+	// open: an unconnected UDP socket, so remote is unset. udpPlacer
+	// (map_udp.go) fills it in, with the rates.
+	open            bool
+	rateIn, rateOut float64
 }
 
 // directSampler runs nettop and turns successive samples into rates.
 type directSampler struct {
 	run   func(ctx context.Context) ([]byte, error)            // nettop; tests replace it
 	names func(ctx context.Context, pids []int) map[int]string // pid → app; tests replace it
+	// place finds where unconnected UDP sockets (calls) go; nil leaves them
+	// out, as the leak detector does.
+	place *udpPlacer
 
 	mu     sync.Mutex
 	prev   map[string][2]int64 // key → in, out at prevAt
@@ -114,7 +123,8 @@ func appName(path string) string {
 // its sockets "tcp4 10.0.0.2:5000<->1.2.3.4:443,en0,in,out,". Columns are
 // found by the header, so a missing one (an older -J list) reads as empty.
 // Sockets whose remote end is not a public address (LAN, loopback,
-// multicast, wildcard, FakeIP) are left out.
+// multicast, wildcard, FakeIP) are left out, except unconnected UDP ones,
+// marked open.
 func parseNettop(b []byte) []directConn {
 	var out []directConn
 	col := map[string]int{}
@@ -169,26 +179,34 @@ func parseNettop(b []byte) []directConn {
 		if len(ends) != 2 {
 			continue
 		}
-		remote, ok := nettopAddr(ends[1], proto[3] == '6')
-		if !ok || !publicRemote(remote) {
+		c := directConn{key: name, proc: proc, pid: pid, iface: field("interface"),
+			in: in, out: outB, udp: proto[:3] == "udp"}
+		if c.udp && strings.HasPrefix(ends[1], "*") {
+			// Not unique by itself: every app listens on *:5353.
+			c.open, c.key = true, strconv.Itoa(pid)+"|"+name
+			out = append(out, c)
 			continue
 		}
-		out = append(out, directConn{key: name, proc: proc, pid: pid, iface: field("interface"),
-			remote: remote, in: in, out: outB})
+		var ok bool
+		c.remote, c.port, ok = nettopAddr(ends[1], proto[3] == '6')
+		if !ok || !publicRemote(c.remote) {
+			continue
+		}
+		out = append(out, c)
 	}
 	return out
 }
 
 // nettopAddr parses one endpoint: "1.2.3.4:443" for v4, "2001:db8::1.443"
 // (port after the last dot, optional %zone) for v6.
-func nettopAddr(s string, v6 bool) (netip.Addr, bool) {
+func nettopAddr(s string, v6 bool) (netip.Addr, uint16, bool) {
 	sep := ":"
 	if v6 {
 		sep = "."
 	}
 	i := strings.LastIndex(s, sep)
 	if i <= 0 {
-		return netip.Addr{}, false
+		return netip.Addr{}, 0, false
 	}
 	host := s[:i]
 	if z := strings.IndexByte(host, '%'); z >= 0 {
@@ -196,9 +214,10 @@ func nettopAddr(s string, v6 bool) (netip.Addr, bool) {
 	}
 	a, err := netip.ParseAddr(host)
 	if err != nil {
-		return netip.Addr{}, false
+		return netip.Addr{}, 0, false
 	}
-	return a.Unmap(), true
+	port, _ := strconv.ParseUint(s[i+1:], 10, 16)
+	return a.Unmap(), uint16(port), true
 }
 
 func publicRemote(a netip.Addr) bool {
@@ -218,7 +237,9 @@ func ownProcess(app string) bool {
 type directFlow struct {
 	iface           string
 	app             string
-	remote          netip.Addr
+	remote          netip.Addr // invalid = the system doesn't say (a call's socket)
+	quic            bool
+	call            string // callService* when this is a call's media
 	in, out         int64
 	rateIn, rateOut float64
 }
@@ -232,6 +253,7 @@ func (s *directSampler) sample(ctx context.Context, now time.Time) []directFlow 
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	conns = s.placed(now, conns)
 	live := map[int]bool{}
 	var missing []int
 	for _, c := range conns {
@@ -265,7 +287,15 @@ func (s *directSampler) sample(ctx context.Context, now time.Time) []directFlow 
 		if ownProcess(app) {
 			continue
 		}
-		f := directFlow{app: app, iface: c.iface, remote: c.remote, in: c.in, out: c.out}
+		f := directFlow{app: app, iface: c.iface, remote: c.remote, in: c.in, out: c.out,
+			quic: c.udp && c.port == 443, rateIn: c.rateIn, rateOut: c.rateOut}
+		if c.udp && !f.quic {
+			f.call = callAddr(c.remote)
+		}
+		if c.open {
+			out = append(out, f)
+			continue
+		}
 		if p, ok := s.prev[c.key]; ok && elapsed > 0 && elapsed < 30 {
 			if d := c.in - p[0]; d > 0 {
 				f.rateIn = float64(d) / elapsed
@@ -279,6 +309,20 @@ func (s *directSampler) sample(ctx context.Context, now time.Time) []directFlow 
 	}
 	s.prev, s.prevAt = next, now
 	return out
+}
+
+// placed settles the unconnected UDP sockets in conns: placed, or left out.
+func (s *directSampler) placed(now time.Time, conns []directConn) []directConn {
+	out := conns[:0]
+	for _, c := range conns {
+		if !c.open || (s.place != nil && !ownProcess(c.proc) && c.proc != "mDNSResponder") {
+			out = append(out, c)
+		}
+	}
+	if s.place == nil {
+		return out
+	}
+	return s.place.place(now, out)
 }
 
 // directPalette colours apps; picked by name hash so a colour is stable
@@ -399,8 +443,10 @@ func (g *directGroups) group(remote netip.Addr, host, app string) (mapGroup, boo
 	if g == nil {
 		return mapGroup{}, false
 	}
-	if mg, ok := g.matchKey(remote.String()); ok {
-		return mg, true
+	if remote.IsValid() {
+		if mg, ok := g.matchKey(remote.String()); ok {
+			return mg, true
+		}
 	}
 	if mg, ok := g.matchKey(host); ok {
 		return mg, true
@@ -423,15 +469,21 @@ func buildDirectFlows(conns []directFlow, you ipc.MapHopDTO, loc geo.Locator, na
 	}
 	buckets := map[string]*bucket{}
 	for _, c := range conns {
-		l, _ := loc.Locate(c.remote)
+		var l geo.Location
 		host := ""
-		if names != nil {
-			host = names(c.remote)
+		if c.remote.IsValid() {
+			l, _ = loc.Locate(c.remote)
+			if names != nil {
+				host = names(c.remote)
+			}
 		}
-		mg, grouped := groups.group(c.remote, host, c.app)
+		mg, grouped := callGroups[c.call]
+		if !grouped {
+			mg, grouped = groups.group(c.remote, host, c.app)
+		}
 		var key string
 		if grouped {
-			key = "g\x00" + mg.key
+			key = "g\x00" + mg.key + "\x00" + c.call
 		} else {
 			key = "a\x00" + c.app
 		}
@@ -443,7 +495,7 @@ func buildDirectFlows(conns []directFlow, you ipc.MapHopDTO, loc geo.Locator, na
 		if b == nil {
 			dto := ipc.MapFlowDTO{
 				Group: "app:" + c.app, GroupName: c.app, GroupColor: appColor(c.app),
-				Iface: "direct", Direct: true,
+				Iface: "direct", Direct: true, Call: c.call,
 			}
 			if grouped {
 				dto.Group, dto.GroupName, dto.GroupColor = mg.key, mg.name, mg.color
@@ -455,19 +507,24 @@ func buildDirectFlows(conns []directFlow, you ipc.MapHopDTO, loc geo.Locator, na
 			buckets[key] = b
 		}
 		b.dto.Conns++
+		if c.quic {
+			b.dto.Quic++
+		}
 		b.dto.RateDown += c.rateIn
 		b.dto.RateUp += c.rateOut
 		b.dto.BytesDown += c.in
 		b.dto.BytesUp += c.out
 		bytes := c.in + c.out
 		label := host
-		if label == "" {
+		if label == "" && c.remote.IsValid() {
 			label = c.remote.String()
 			if l.Org != "" {
 				label = l.Org + " · " + label
 			}
 		}
-		b.hosts[label] += bytes + 1 // +1: an idle socket still lists
+		if label != "" {
+			b.hosts[label] += bytes + 1 // +1: an idle socket still lists
+		}
 		b.apps[c.app] += bytes + 1
 		if !b.dest.IsValid() || bytes > b.destBest {
 			b.dest, b.destLoc, b.destBest = c.remote, l, bytes
@@ -475,7 +532,10 @@ func buildDirectFlows(conns []directFlow, you ipc.MapHopDTO, loc geo.Locator, na
 	}
 	out := make([]ipc.MapFlowDTO, 0, len(buckets))
 	for _, b := range buckets {
-		dest := ipc.MapHopDTO{Role: ipc.MapHopDest, IP: b.dest.String(), Label: b.dest.String()}
+		dest := ipc.MapHopDTO{Role: ipc.MapHopDest}
+		if b.dest.IsValid() {
+			dest.IP, dest.Label = b.dest.String(), b.dest.String()
+		}
 		if b.destLoc.Precision != "" {
 			fillLocation(&dest, b.destLoc)
 		}

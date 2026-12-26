@@ -5,7 +5,7 @@ import {
   ListRules, AddRule, UpdateRule, DeleteRule, Interfaces,
   Groups, ApplyGroup, SyncGroup, DeleteGroupRules, SetGroupEnabled,
   ListProxies, ListXray, ListXraySets, BulkUpdateRules, BulkSetRulesEnabled, BulkDeleteRules, BulkRestoreRules, RuleExitIP,
-  DeleteCustomGroup, GroupsSyncTag, Challenges, FixChallenge,
+  DeleteCustomGroup, GroupsSyncTag, Challenges,
 } from '../../wailsjs/go/main/App';
 import type { ipc } from '../../wailsjs/go/models';
 import GroupIcon from './GroupIcon.vue';
@@ -66,7 +66,7 @@ const emit = defineEmits<{ (e: 'changed'): void; (e: 'request-handled'): void }>
 // Set by the Suggestions page: open this group's apply form (optionally
 // preset). seq changes on every request so the same group can be reopened.
 const props = defineProps<{
-  openRequest?: { seq: number; key: string; preset: { action: RuleAction; iface: string } | null } | null;
+  openRequest?: { seq: number; key: string; preset: { action: RuleAction; iface: string } | null; pattern?: string } | null;
 }>();
 
 // allow is shown as "direct": the traffic leaves on the default route,
@@ -533,7 +533,7 @@ const groupApply = ref<{
 function openGroupForm(g: ipc.GroupDTO, preset?: { action: RuleAction; iface: string } | null) {
   groupApply.value = {
     key: g.key,
-    action: (g.defaultAction as RuleAction) || 'block',
+    action: 'block',
     binding: 'iface',
     iface: '',
     proxies: [],
@@ -546,7 +546,12 @@ function openGroupForm(g: ipc.GroupDTO, preset?: { action: RuleAction; iface: st
   const a = groupApply.value;
   a.action = preset.action;
   const f = preset.iface;
-  if (preset.action !== 'route' || !f) return;
+  if (preset.action === 'route' && f) setBinding(a, f);
+}
+
+// setBinding fills a form's target picker from a stored interface.
+type BindingForm = { binding: 'iface' | 'proxy' | 'xray' | 'set' | 'sub'; iface: string; proxies: string[]; xrays: string[]; set: string; sub: string };
+function setBinding(a: BindingForm, f: string) {
   if (ruleIsSub(f)) { a.binding = 'sub'; a.sub = ruleSubName(f); }
   else if (f.startsWith('xrayset:')) { a.binding = 'set'; a.set = f.slice('xrayset:'.length); }
   else if (f.startsWith('xray:')) { a.binding = 'xray'; a.xrays = f.slice('xray:'.length).split(',').filter(Boolean); }
@@ -555,6 +560,16 @@ function openGroupForm(g: ipc.GroupDTO, preset?: { action: RuleAction; iface: st
 }
 
 function closeGroupForm() { groupApply.value = null; }
+
+// fillDraft puts a rule in the add form for the user to check and add: the
+// map's way of offering a fix for a leak without writing a rule itself.
+const addForm = ref<HTMLElement | null>(null);
+function fillDraft(pattern: string, iface: string) {
+  draft.value.pattern = pattern;
+  draft.value.action = 'route';
+  setBinding(draft.value, iface);
+  addForm.value?.scrollIntoView({ block: 'center' });
+}
 
 function toggleGroupProxy(name: string) {
   if (!groupApply.value) return;
@@ -636,6 +651,7 @@ async function handleOpenRequest() {
   emit('request-handled'); // once only: a later remount must not reopen it
   await reloadGroups();
   await refresh();
+  if (r.pattern) { fillDraft(r.pattern, r.preset?.iface ?? ''); return; }
   const g = groupByKey(r.key);
   if (g) openGroupForm(g, r.preset);
 }
@@ -1233,7 +1249,7 @@ async function refresh() {
     })) as unknown as XraySetRow[];
     knownGroups.value = gs || [];
     void loadExits();
-    void loadChallenges(); // a rule change can open or close a bot-check split
+    void loadChallenges(); // a rule change can block or free a bot check
     error.value = '';
     // Drop cached exit IPs for rules that no longer exist or whose
     // binding changed, so stale entries don't linger, then auto-fetch
@@ -1502,48 +1518,26 @@ function bindingDown(field: string): boolean {
   return !interfaces.value.some(i => i.name === field);
 }
 
-// ---- Bot-check splits ---------------------------------------------------
+// ---- Blocked bot checks -------------------------------------------------
 //
-// A site behind Cloudflare's or AWS WAF's challenge whose challenge hosts
-// leave by another exit than the site never opens: the provider ties the
-// solved check to the client's IP (daemon/challengewatch.go). Each banner
-// offers both fixes: move the site's rule (only that rule changes), or move
-// the provider's challenge hosts (every site behind that provider follows).
-const challengeSplits = ref<ipc.ChallengeSplitDTO[]>([]);
+// em-wall sends a site's bot check (Cloudflare, AWS WAF) out the same way as
+// the site (daemon/challengewatch.go), so only a rule that blocks the check's
+// own hosts still keeps a visited site from opening. One banner per rule.
+type BlockedCheck = { ruleId: number; pattern: string; provider: string; hosts: string[] };
+const blockedChecks = ref<BlockedCheck[]>([]);
 let stopChallengePoll: (() => void) | undefined;
 async function loadChallenges() {
   try {
-    const r = await Challenges();
-    challengeSplits.value = r.active ? (r.splits ?? []) : [];
-  } catch { /* an older daemon without challenges.list */ }
-}
-const exitName = (iface: string) => iface || 'direct';
-// The exit the site would move to: the challenge hosts' (they must agree,
-// the daemon refuses otherwise). Blocked hosts leave no exit to move to.
-function challengeExit(s: ipc.ChallengeSplitDTO): string | null {
-  const cs = s.challenges ?? [];
-  if (!cs.length || cs.some(c => c.blocked)) return null;
-  const first = cs[0].ruleIface;
-  return cs.every(c => c.ruleIface === first) ? first : null;
-}
-function challengeHostsLabel(s: ipc.ChallengeSplitDTO): string {
-  return (s.challenges ?? [])
-    .map(c => `${c.host} via ${c.blocked ? 'a block rule' : exitName(c.ruleIface)}`)
-    .join(', ');
-}
-function fixChallenge(s: ipc.ChallengeSplitDTO, side: 'site' | 'challenge') {
-  return run(`challenge:${s.ruleId}:${s.provider}`, async () => {
-    error.value = '';
-    const target = side === 'site' ? (challengeExit(s) ?? '') : s.ruleIface;
-    try {
-      const done = await withExitConfirm(target, ack => FixChallenge(s.ruleId, s.provider, side, ack));
-      if (!done) return;
-      await refresh();
-      await loadChallenges();
-    } catch (e) {
-      error.value = (e as any)?.message || String(e);
+    const byRule = new Map<number, BlockedCheck>();
+    for (const s of (await Challenges()).sites ?? []) {
+      for (const b of s.blockedBy ?? []) {
+        const c = byRule.get(b.ruleId) ?? { ruleId: b.ruleId, pattern: b.rulePattern, provider: s.providerName, hosts: [] };
+        if (!c.hosts.includes(s.host)) c.hosts.push(s.host);
+        byRule.set(b.ruleId, c);
+      }
     }
-  });
+    blockedChecks.value = [...byRule.values()];
+  } catch { /* an older daemon without challenges.list */ }
 }
 
 onMounted(() => {
@@ -1747,7 +1741,7 @@ onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); stopChallengePoll?.(); i
       </div>
     </div>
 
-    <div class="add-form" data-tour="rules-add">
+    <div ref="addForm" class="add-form" data-tour="rules-add">
       <div class="row" style="gap: 8px">
         <input v-model="draft.pattern" placeholder="Pattern (e.g. *.bad.com or 1.2.3.0/24)" style="flex: 1" @keyup.enter="add" />
         <SearchSelect v-model="draft.action" :options="ACTION_OPTIONS" style="width: 100px" />
@@ -1953,27 +1947,15 @@ onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); stopChallengePoll?.(); i
       </button>
     </div>
 
-    <!-- Bot-check split: a site's Cloudflare / AWS WAF challenge runs on
-         hosts that leave by another exit, so the site never opens
-         (daemon/challengewatch.go). -->
-    <div v-for="s in challengeSplits" :key="'chl-' + s.ruleId + s.provider" class="exit-banner" data-tour="challenge-banner">
+    <!-- A block rule catches the bot check a visited site asks for, so the
+         site can't open (daemon/challengewatch.go). -->
+    <div v-for="c in blockedChecks" :key="'chl-' + c.ruleId" class="exit-banner" data-tour="challenge-banner">
       <span class="exit-dot">!</span>
       <span style="flex: 1">
-        <strong>{{ s.hosts[0] }}</strong><span v-if="s.hosts.length > 1" class="muted"> (+{{ s.hosts.length - 1 }})</span>
-        can't pass its {{ s.providerName }} check: rule <code>{{ s.rulePattern }}</code> leaves via
-        <strong>{{ exitName(s.ruleIface) }}</strong>, but the check runs on {{ challengeHostsLabel(s) }}.
-        {{ s.providerName }} ties the check to your IP, so both must leave the same way.
+        <strong>{{ c.hosts[0] }}</strong><span v-if="c.hosts.length > 1" class="muted" :title="c.hosts.slice(1).join(', ')"> (+{{ c.hosts.length - 1 }})</span>
+        can't open: it asks for a {{ c.provider }} check, and your block rule <code>{{ c.pattern }}</code> stops that check.
+        Turn the rule off to open the site.
       </span>
-      <button v-if="challengeExit(s) !== null" class="danger-outline"
-              :disabled="isBusy(`challenge:${s.ruleId}:${s.provider}`)" @click="fixChallenge(s, 'site')"
-              :title="`Change only rule ${s.rulePattern}`">
-        Move site to {{ exitName(challengeExit(s)!) }}
-      </button>
-      <button class="danger-outline"
-              :disabled="isBusy(`challenge:${s.ruleId}:${s.provider}`)" @click="fixChallenge(s, 'challenge')"
-              :title="`Every other site behind ${s.providerName} will also check through ${exitName(s.ruleIface)}`">
-        Move {{ s.providerName }} check to {{ exitName(s.ruleIface) }}
-      </button>
     </div>
 
     <!-- Drift banner: groups whose shipped domain list has grown past the
@@ -2193,8 +2175,9 @@ onUnmounted(() => { stopLivePoll?.(); stopExitPoll?.(); stopChallengePoll?.(); i
 
                 <!-- Exit IP: the public IP this pattern's traffic appears
                      to come from. Fetched automatically after load; the IP
-                     is masked until clicked. Hidden for block rules. -->
-                <div v-if="r.action !== 'block'" class="exit-ip">
+                     is masked until clicked. Route rules only: a direct
+                     rule leaves by your own connection. -->
+                <div v-if="r.action === 'route'" class="exit-ip">
                   <span v-if="exitLoading[r.id]" class="muted">probing exit IP…</span>
                   <template v-else-if="exitInfo[r.id]">
                     <template v-if="exitInfo[r.id].probed">

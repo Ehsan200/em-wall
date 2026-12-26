@@ -1,105 +1,59 @@
 <script lang="ts" setup>
-import { computed } from 'vue';
-import type { Cluster } from './geometry';
-import { ROLE_LABEL } from './types';
+import type { Pin } from './scene';
+import { ROLE_LABEL, hopCity } from './types';
 
-// The card for one city cluster: every distinct hop placed there, with
-// what we know about it and how sure we are.
+// What we know about the servers at one spot, and how sure we are.
+defineProps<{ pin: Pin; apps: string[] }>();
+defineEmits<{ (e: 'close'): void }>();
 
-const props = defineProps<{
-  cluster: Cluster;
-  pinned: boolean;
-  flowLabel: (key: string) => string;
-}>();
-
-const MAX_HOPS = 6;
-
-const shown = computed(() => props.cluster.hops.slice(0, MAX_HOPS));
-const more = computed(() => Math.max(0, props.cluster.hops.length - MAX_HOPS));
-
-function flowsText(keys: string[]): string {
-  const names = [...new Set(keys.map(props.flowLabel))];
-  if (names.length <= 3) return names.join(', ');
-  return `${names.slice(0, 3).join(', ')} +${names.length - 3}`;
-}
+const STATE: Record<string, string> = { ok: 'Working', flaky: 'Unstable: it keeps dropping connections', down: 'Not answering' };
 </script>
 
 <template>
-  <div class="card" :class="{ pinned }" role="dialog" :aria-label="cluster.place">
-    <div class="head">
-      <strong>{{ cluster.place || 'Unknown location' }}</strong>
-      <span class="muted">
-        {{ cluster.hops.length }} {{ cluster.hops.length === 1 ? 'hop' : 'hops' }}
-        · {{ cluster.flows.length }} {{ cluster.flows.length === 1 ? 'flow' : 'flows' }}
-      </span>
-    </div>
-    <div v-for="(ch, i) in shown" :key="i" class="hop">
+  <div class="card" role="dialog" :aria-label="pin.title">
+    <button class="x" aria-label="Close" @click="$emit('close')">✕</button>
+    <div v-for="(s, i) in pin.stops.slice(0, 6)" :key="i" class="hop">
       <div class="line">
-        <span class="role" :class="'r-' + ch.hop.role">{{ ROLE_LABEL[ch.hop.role] || ch.hop.role }}</span>
-        <span class="label" :title="ch.hop.label">{{ ch.hop.label || '—' }}</span>
+        <strong :title="s.hop.label">{{ s.hop.label || '—' }}</strong>
+        <span class="role">{{ ROLE_LABEL[s.hop.role] || s.hop.role }}</span>
       </div>
-      <div v-if="ch.hop.host && ch.hop.host !== ch.hop.label" class="kv"><span>Host</span><code>{{ ch.hop.host }}</code></div>
-      <div v-if="ch.hop.ip && ch.hop.ip !== ch.hop.label" class="kv"><span>IP</span><code>{{ ch.hop.ip }}</code></div>
-      <div v-if="ch.hop.org || ch.hop.asn" class="kv">
-        <span>Network</span>
-        <span>{{ ch.hop.org || 'Unknown org' }}<template v-if="ch.hop.asn"> · AS{{ ch.hop.asn }}</template></span>
-      </div>
-      <div class="kv"><span>Used by</span><span>{{ flowsText(ch.flows) }}</span></div>
-      <div v-if="ch.hop.precision === 'country'" class="note">
-        Country precision: placed at the centre of {{ ch.hop.countryName || ch.hop.country }}.
-      </div>
-      <div v-if="ch.hop.uncertain" class="note warn">
-        Best guess. xray picks a pool node per connection; this is the one picked most for new connections in the last 30 s (or, when xray logged no picks, the one carrying the most bytes).
-        <template v-if="ch.hop.alternatives?.length">Also picked: {{ ch.hop.alternatives.join(', ') }}.</template>
-      </div>
-      <div v-if="ch.hop.anycast" class="note">
-        Anycast, nearest edge. The location is where the address is registered; you reach whichever edge is closest to the exit.
-      </div>
+      <dl>
+        <template v-if="s.hop.state"><dt>Health</dt><dd :class="s.hop.state">{{ STATE[s.hop.state] || s.hop.state }}{{ s.hop.ms ? ` · ${s.hop.ms} ms` : '' }}</dd></template>
+        <template v-if="hopCity(s.hop)"><dt>Place</dt><dd>{{ hopCity(s.hop) }}<template v-if="s.hop.city && s.hop.countryName">, {{ s.hop.countryName }}</template></dd></template>
+        <template v-if="s.hop.host && s.hop.host !== s.hop.label"><dt>Host</dt><dd><code>{{ s.hop.host }}</code></dd></template>
+        <template v-if="s.hop.ip && s.hop.ip !== s.hop.label"><dt>IP</dt><dd><code>{{ s.hop.ip }}</code></dd></template>
+        <template v-if="s.hop.org || s.hop.asn"><dt>Network</dt><dd>{{ s.hop.org || 'Unknown' }}<template v-if="s.hop.asn"> · AS{{ s.hop.asn }}</template></dd></template>
+      </dl>
+      <p v-if="s.hop.precision === 'country'">Only the country is known, so it sits at the country's centre.</p>
+      <p v-if="s.hop.uncertain">
+        Best guess: xray picks a node for each connection, and this one was picked most in the last 30 seconds.
+        <template v-if="s.hop.alternatives?.length">Also used: {{ s.hop.alternatives.join(', ') }}.</template>
+      </p>
     </div>
-    <div v-if="more" class="muted more">and {{ more }} more</div>
-    <div v-if="!pinned" class="muted hint">Click the marker to pin this card</div>
+    <p v-if="pin.stops.length > 6">and {{ pin.stops.length - 6 }} more</p>
+    <p v-if="apps.length" class="used">Used by {{ apps.slice(0, 5).join(', ') }}{{ apps.length > 5 ? ` and ${apps.length - 5} more` : '' }}</p>
   </div>
 </template>
 
 <style scoped>
 .card {
-  width: 290px;
-  max-height: 360px;
-  overflow: auto;
+  position: absolute; left: 0; top: 0; z-index: 3;
+  width: 280px; max-height: 340px; overflow: auto;
   padding: 10px 12px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  font-size: 12px;
-  pointer-events: auto;
+  background: var(--panel); border: 1px solid #3a3a49; border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  font-size: 12px; cursor: default; user-select: text;
 }
-.card.pinned { border-color: var(--accent); }
-.head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
-.head .muted { font-size: 11px; }
-.hop { padding: 8px 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 3px; }
-.line { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.role {
-  flex: none;
-  padding: 1px 7px;
-  border-radius: 9px;
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-  color: var(--role-c, var(--text-dim));
-  border: 1px solid currentColor;
-}
-.r-you { --role-c: var(--map-you); }
-.r-pool { --role-c: var(--map-pool); }
-.r-server { --role-c: var(--map-server); }
-.r-exit { --role-c: var(--map-exit); }
-.r-dest { --role-c: var(--map-dest); }
-.kv { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 6px; color: var(--text); }
-.kv > span:first-child { color: var(--text-dim); }
-.kv code { font-size: 11px; word-break: break-all; }
-.note { color: var(--text-dim); font-size: 11px; line-height: 1.4; }
-.note.warn { color: var(--warn); }
-.more, .hint { font-size: 11px; padding-top: 6px; }
+.x { position: absolute; right: 6px; top: 6px; width: 24px; height: 24px; padding: 0; border: 0; background: none; color: var(--text-dim); }
+.hop + .hop { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.line { display: flex; gap: 8px; align-items: baseline; padding-right: 24px; }
+.line strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role { flex: none; color: var(--text-dim); }
+dl { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 3px 8px; margin: 5px 0 0; }
+dt { color: var(--text-dim); }
+dd { margin: 0; overflow-wrap: anywhere; }
+dd.ok { color: var(--success); } dd.flaky { color: var(--warn); } dd.down { color: var(--danger); }
+code { font-size: 11px; }
+p { margin: 6px 0 0; color: var(--text-dim); line-height: 1.4; }
+.used { padding-top: 8px; border-top: 1px solid var(--border); color: var(--text); }
 </style>

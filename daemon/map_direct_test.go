@@ -31,7 +31,21 @@ tcp4 172.20.10.2:50003<->45.1.2.3:443,en0,10,10,
 `
 
 func TestParseNettop(t *testing.T) {
-	got := parseNettop([]byte(nettopSample))
+	var got []directConn
+	open := 0
+	for _, c := range parseNettop([]byte(nettopSample)) {
+		if c.open {
+			open++
+			continue
+		}
+		got = append(got, c)
+	}
+	if open != 2 {
+		t.Errorf("%d unconnected UDP sockets, want mDNSResponder's two", open)
+	}
+	if c := got[2]; !c.udp || c.port != 443 || got[1].udp || got[1].port != 443 {
+		t.Errorf("ports and protocols: %+v", got)
+	}
 	want := []struct {
 		proc   string
 		pid    int

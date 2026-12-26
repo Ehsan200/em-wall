@@ -87,6 +87,7 @@ func registerCustomGroupHandlers(s *ipc.Server, d *handlerDeps) {
 			}
 			result.Affected = len(result.RuleIDs)
 			_ = d.engine.Reload(ctx)
+			d.reconcileIPRoutes(ctx) // same reason as MethodRulesDelete
 		}
 		if err := d.store.DeleteCustomGroup(ctx, p.Key); err != nil {
 			return nil, err

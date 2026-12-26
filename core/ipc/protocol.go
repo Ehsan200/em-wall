@@ -134,6 +134,9 @@ const (
 	MethodGroupsSyncTag    = "groups.sync-tag"   // add a geosite group's TagNew to its definition
 	// World map: live proxied flows with geolocated hops.
 	MethodMapPaths = "map.paths"
+	// MethodMapHistory replays the last 30 minutes of proxied flows
+	// (daemon/map_history.go). Params: MapHistoryParams, result: MapHistoryResult.
+	MethodMapHistory = "map.history"
 )
 
 // HealthPoolsParams narrows health.pools. Master matches a pool's owner or
@@ -268,9 +271,9 @@ type HealthStatsDTO struct {
 	ParkedNodes     []ParkedNodeDTO `json:"parkedNodes"`
 
 	// CallStray lists call media (Google Meet, Microsoft Teams) that went
-	// through a proxy over the last 24 hours although it should leave
-	// direct: Meet media outside the google-meet group's ranges, or Teams
-	// media a rule still routes.
+	// through a proxy over the last 24 hours while the service's calls were
+	// supposed to go direct (MethodCallsStatus): media to an address outside
+	// the ranges the service publishes.
 	CallStray []CallStrayDTO `json:"callStray"`
 }
 
@@ -328,9 +331,9 @@ type StatusResult struct {
 	// Leaks counts connections the leak detector currently sees bypassing
 	// a route rule (MethodLeaksList).
 	Leaks int `json:"leaks"`
-	// ChallengeSplits counts rules whose sites' bot checks leave by another
-	// exit (MethodChallengesList).
-	ChallengeSplits int `json:"challengeSplits"`
+	// ChallengesBlocked counts sites whose bot check a rule blocks
+	// (MethodChallengesList).
+	ChallengesBlocked int `json:"challengesBlocked"`
 }
 
 // MethodLeaksList lists connections that go out directly although a route
@@ -364,8 +367,17 @@ type LeakDTO struct {
 	RuleIface   string `json:"ruleIface"` // the rule's interface, as stored
 	Suggest     string `json:"suggest"`   // range to route (an IP rule pattern)
 	Conns       int    `json:"conns"`     // open right now; 0 = seen recently
-	FirstSeen   string `json:"firstSeen"`
-	LastSeen    string `json:"lastSeen"`
+	// Where the address is, for the map ("" precision = unknown), and the
+	// traffic at the last scan in bytes/s.
+	CountryName string  `json:"countryName"`
+	City        string  `json:"city"`
+	Lat         float64 `json:"lat"`
+	Lon         float64 `json:"lon"`
+	Precision   string  `json:"precision"`
+	RateUp      float64 `json:"rateUp"`
+	RateDown    float64 `json:"rateDown"`
+	FirstSeen   string  `json:"firstSeen"`
+	LastSeen    string  `json:"lastSeen"`
 }
 
 type LeaksResult struct {
@@ -376,76 +388,98 @@ type LeaksResult struct {
 	ScannedAt string    `json:"scannedAt"`
 }
 
-// MethodChallengesList lists sites behind a bot check (Cloudflare's
-// challenge, AWS WAF) whose challenge hosts leave through a different exit
-// than the site itself, so the check can never pass (daemon/challengewatch.go).
-// Observation only. Result: ChallengesResult.
+// MethodChallengesList lists the sites recently found behind a bot check
+// (Cloudflare's challenge, AWS WAF). The provider ties a solved check to the
+// client's IP, so em-wall sends the check out the way the site went,
+// whatever rule the check's own hosts match (daemon/challengewatch.go). What
+// it can't do is get past a rule that blocks those hosts: such a site lists
+// the rules in BlockedBy. Params: none. Result: ChallengesResult.
 const MethodChallengesList = "challenges.list"
 
-// MethodChallengesFix makes one split's two sides leave through the same
-// exit by editing or adding rules. Params: ChallengesFixParams. Result:
-// ChallengesFixResult.
-const MethodChallengesFix = "challenges.fix"
-
-// Sides a split can be fixed on.
-const (
-	// ChallengeFixSite moves the site's rule to the challenge hosts' exit.
-	// Only that rule changes.
-	ChallengeFixSite = "site"
-	// ChallengeFixChallenge moves the provider's challenge hosts to the
-	// site's exit. Every other site using that provider follows them.
-	ChallengeFixChallenge = "challenge"
-)
-
-// ChallengeSplitDTO is one rule whose sites are challenged by a provider
-// whose challenge hosts leave elsewhere. Exits are rule interfaces as
-// stored; "" is direct (the default route).
-type ChallengeSplitDTO struct {
+// ChallengeSiteDTO is one site that answered with a bot check.
+type ChallengeSiteDTO struct {
+	Host         string `json:"host"`
 	Provider     string `json:"provider"` // challenge.Cloudflare | challenge.AWSWAF
 	ProviderName string `json:"providerName"`
-	// Hosts are the names under this rule that answered with a challenge.
-	Hosts       []string `json:"hosts"`
-	RuleID      int64    `json:"ruleId"`
-	RulePattern string   `json:"rulePattern"`
-	RuleIface   string   `json:"ruleIface"`
-	// Challenges are the provider's challenge hosts that leave by another
-	// exit than the rule (or are blocked).
-	Challenges []ChallengeHostDTO `json:"challenges"`
-	CheckedAt  string             `json:"checkedAt"` // newest probe of Hosts, RFC3339
+	// Exit is what the site last left by, and so what its check leaves by:
+	// an upstream's name, an interface, or "direct".
+	Exit   string `json:"exit"`
+	SeenAt string `json:"seenAt"` // last visit, RFC3339
+	// BlockedBy are the rules that block the check, if any. The site can't
+	// open while there is one.
+	BlockedBy []ChallengeBlockDTO `json:"blockedBy"`
 }
 
-// ChallengeHostDTO is where one challenge host goes. RuleID 0 means no
-// rule matches it, so it goes direct.
-type ChallengeHostDTO struct {
+// ChallengeBlockDTO is a block rule matching one of a check's hosts.
+type ChallengeBlockDTO struct {
 	Host        string `json:"host"`
 	RuleID      int64  `json:"ruleId"`
 	RulePattern string `json:"rulePattern"`
-	RuleIface   string `json:"ruleIface"`
-	Blocked     bool   `json:"blocked"`
 }
 
 type ChallengesResult struct {
-	// Active is false while route rules are off: every name leaves
-	// direct, so nothing can be split.
-	Active bool                `json:"active"`
-	Splits []ChallengeSplitDTO `json:"splits"`
-	// Checked counts hosts probed so far; Challenged, those that answered
-	// with a challenge.
-	Checked    int `json:"checked"`
-	Challenged int `json:"challenged"`
+	// Active is false while route rules are off: every name leaves direct,
+	// so there is nothing to keep together.
+	Active bool               `json:"active"`
+	Sites  []ChallengeSiteDTO `json:"sites"`
 }
 
-type ChallengesFixParams struct {
-	RuleID   int64  `json:"ruleId"`
-	Provider string `json:"provider"`
-	Side     string `json:"side"` // ChallengeFixSite | ChallengeFixChallenge
-	// AckExits confirms binding a rule to a subscription with several exit
-	// IPs (same meaning as RulesAddParams.AckExits).
-	AckExits bool `json:"ackExits,omitempty"`
+// MethodCallsStatus reports the call switches: whether each service's call
+// media leaves direct right now, and the measurements behind it
+// (daemon/calls.go). The switches themselves are the settings
+// SettingCallsMeet and SettingCallsTeams. Params: CallsStatusParams. Result:
+// CallsResult.
+const MethodCallsStatus = "calls.status"
+
+// Call switch settings: "true" lets the service's call media leave direct
+// when that is faster. Off by default, since the service then sees the
+// user's real address.
+const (
+	SettingCallsMeet  = "calls_direct_meet"
+	SettingCallsTeams = "calls_direct_teams"
+)
+
+type CallsStatusParams struct {
+	// Check starts measuring again; poll until Checking is false.
+	Check bool `json:"check"`
 }
 
-type ChallengesFixResult struct {
-	Changed []RuleDTO `json:"changed"`
+// Why a service's call media goes the way it does (CallServiceDTO.Reason).
+const (
+	CallReasonOff         = "off"          // the switch is off
+	CallReasonPaused      = "paused"       // route rules are off; everything is direct
+	CallReasonUnrouted    = "unrouted"     // no rule sends it anywhere; already direct
+	CallReasonChecking    = "checking"     // not measured yet; follows the rules
+	CallReasonFaster      = "faster"       // direct: clearly faster
+	CallReasonProxyNoUDP  = "proxy-no-udp" // direct: the proxy carries no UDP
+	CallReasonSlower      = "slower"       // follows the rules: direct isn't faster
+	CallReasonBlocked     = "blocked"      // follows the rules: direct UDP gets no answer
+	CallReasonRouteFailed = "route-failed" // follows the rules: the direct route wouldn't install
+	CallReasonNoNetwork   = "no-network"   // follows the rules: no default route right now
+)
+
+type CallServiceDTO struct {
+	Service string `json:"service"` // "meet" | "teams"
+	Name    string `json:"name"`
+	Setting string `json:"setting"` // SettingCallsMeet | SettingCallsTeams
+	Enabled bool   `json:"enabled"`
+	// Direct: em-wall sends this service's call media out on the machine's
+	// own connection right now.
+	Direct bool   `json:"direct"`
+	Reason string `json:"reason"`
+	// Pending: a change is due but waits for the current call to end.
+	Pending bool `json:"pending"`
+	// DirectMs and ProxyMs are median round trips to the service's relay;
+	// -1 = no answer or not measured.
+	DirectMs  int    `json:"directMs"`
+	ProxyMs   int    `json:"proxyMs"`
+	Via       string `json:"via"`       // the upstream ProxyMs was measured through
+	CheckedAt string `json:"checkedAt"` // RFC3339; "" = never
+}
+
+type CallsResult struct {
+	Services []CallServiceDTO `json:"services"`
+	Checking bool             `json:"checking"` // measuring now
 }
 
 // MethodPowerSet is the power switch, without uninstalling: "on",
@@ -648,9 +682,6 @@ type GroupDTO struct {
 	Category    string   `json:"category"`  // display section, e.g. "AI"/"Developer"; "Custom" for user groups
 	Custom      bool     `json:"custom"`    // true = user-created (editable/deletable)
 	RuleCount   int      `json:"ruleCount"` // how many stored rules match this group's patterns
-	// DefaultAction preselects the apply form's action ("allow" = direct);
-	// "" for the form's own default.
-	DefaultAction string `json:"defaultAction,omitempty"`
 	// MissingPatterns are this group's patterns that no stored rule covers.
 	// Non-empty only when RuleCount > 0 — i.e. the group was applied and then
 	// drifted, typically because an app update added domains to the curated
@@ -1448,6 +1479,9 @@ type SuggestSplitResult struct {
 type MapPathsParams struct {
 	Group string `json:"group,omitempty"` // group key
 	Iface string `json:"iface,omitempty"` // rule Interface, e.g. "xrayset:nj"
+	// Direct adds the connections apps make directly while em-wall is on
+	// (flows with Direct set). Leaks are left out: leaks.list has them.
+	Direct bool `json:"direct,omitempty"`
 }
 
 // Hop roles, in path order.
@@ -1457,6 +1491,13 @@ const (
 	MapHopServer = "server" // the entry's / proxy's own server
 	MapHopExit   = "exit"   // measured exit IP, when it differs from server
 	MapHopDest   = "dest"
+)
+
+// Hop states (MapHopDTO.State).
+const (
+	MapHopOK    = "ok"
+	MapHopFlaky = "flaky" // demoted: it keeps dropping connections
+	MapHopDown  = "down"  // an outage right now
 )
 
 type MapHopDTO struct {
@@ -1479,10 +1520,15 @@ type MapHopDTO struct {
 	// was logged). Alternatives lists the other nodes, by share.
 	Uncertain    bool     `json:"uncertain"`
 	Alternatives []string `json:"alternatives,omitempty"`
+	// State and Ms are the last health check of a pool node or server
+	// (MapHopOK, …; "" = not measured, 0 = no answer time known). Only
+	// upstreams bound next to others are probed.
+	State string `json:"state,omitempty"`
+	Ms    int    `json:"ms,omitempty"`
 }
 
-// MapFlowDTO aggregates live proxied connections sharing one path and one
-// group.
+// MapFlowDTO aggregates live proxied connections (TCP and UDP) sharing one
+// path and one group.
 type MapFlowDTO struct {
 	Group      string      `json:"group"` // group key, "" = no group
 	GroupName  string      `json:"groupName"`
@@ -1505,6 +1551,11 @@ type MapFlowDTO struct {
 	// Apps lists, for a direct flow credited to a group, the apps whose
 	// sockets it holds, busiest first.
 	Apps []string `json:"apps,omitempty"`
+	// Quic is how many of Conns are QUIC (UDP to port 443).
+	Quic int `json:"quic,omitempty"`
+	// Call is "meet" or "teams" when this is a call's media. Group then only
+	// says which icon to show.
+	Call string `json:"call,omitempty"`
 }
 
 type MapPathsResult struct {
@@ -1512,8 +1563,63 @@ type MapPathsResult struct {
 	CityData bool         `json:"cityData"` // false = country centroids only
 	// Mode is "direct" while em-wall is switched off: Flows are the
 	// machine's own connections, not proxied ones. "" = proxied.
-	Mode        string `json:"mode,omitempty"`
-	GeneratedAt string `json:"generatedAt"`
+	Mode string `json:"mode,omitempty"`
+	// You is this Mac, placed by its public IP (as in every flow's Hops).
+	You MapHopDTO `json:"you"`
+	// Down lists the servers that carried traffic in the last 30 minutes
+	// and don't answer right now.
+	Down        []MapHopDTO `json:"down,omitempty"`
+	GeneratedAt string      `json:"generatedAt"`
+}
+
+// MapHistoryParams: only samples and events after Since (unix seconds);
+// 0 = everything held.
+type MapHistoryParams struct {
+	Since int64 `json:"since,omitempty"`
+}
+
+// MapHistoryPath is one path that carried traffic: a MapFlowDTO without its
+// numbers, which are in the samples. ID stays the same across calls.
+type MapHistoryPath struct {
+	ID   int64      `json:"id"`
+	Flow MapFlowDTO `json:"flow"`
+}
+
+// MapHistoryFlow is what path ID carried in one sample.
+type MapHistoryFlow struct {
+	ID    int64   `json:"id"`
+	Up    float64 `json:"up"` // bytes/s
+	Down  float64 `json:"down"`
+	Conns int     `json:"conns"`
+	Quic  int     `json:"quic,omitempty"` // of Conns
+}
+
+type MapHistorySample struct {
+	At    int64            `json:"at"` // unix seconds
+	Flows []MapHistoryFlow `json:"flows"`
+	Down  []MapHopDTO      `json:"down,omitempty"` // servers out at the time
+}
+
+// Map event kinds.
+const (
+	MapEventDown    = "down"    // a server that carried traffic stopped answering
+	MapEventFlaky   = "flaky"   // … or was demoted for dropping connections
+	MapEventUp      = "up"      // it answers again
+	MapEventNetwork = "network" // this Mac changed network, or woke up
+	MapEventLeak    = "leak"    // an app started bypassing a route rule
+	MapEventPower   = "power"   // em-wall was switched on, off or to blocks only
+)
+
+type MapEventDTO struct {
+	At   int64  `json:"at"`
+	Kind string `json:"kind"`
+	Name string `json:"name,omitempty"` // the server, app or power mode
+}
+
+type MapHistoryResult struct {
+	Paths   []MapHistoryPath   `json:"paths"`
+	Samples []MapHistorySample `json:"samples"` // oldest first
+	Events  []MapEventDTO      `json:"events"`  // oldest first
 }
 
 // GroupsSyncIgnoreParams ignores Patterns of group Key for sync (their

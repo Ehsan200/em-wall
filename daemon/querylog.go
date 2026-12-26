@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"log"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/ehsan/em-wall/core/proxy"
 	"github.com/ehsan/em-wall/core/rules"
 )
 
@@ -30,9 +32,6 @@ type storeLogSink struct {
 	// suggest, when set, is offered every name no rule matched (group
 	// suggestions, via Unmatched). Nil-safe.
 	suggest *suggester
-	// challenge is told every routed name (bot-check splits,
-	// challengewatch.go). Nil-safe.
-	challenge *challengeWatch
 }
 
 func newStoreLogSink(store *rules.Store) *storeLogSink {
@@ -40,9 +39,9 @@ func newStoreLogSink(store *rules.Store) *storeLogSink {
 }
 
 func (s *storeLogSink) Log(name, action, iface string, ruleID int64, clientIP string) {
-	if action == "route" {
-		s.challenge.saw(name)
-	}
+	// A bot-check host brought to the netstack (overrideDecision) carries the
+	// internal name of the direct upstream.
+	iface = strings.Replace(iface, proxy.InterfacePrefix+directUpstream, "direct", 1)
 	e := rules.LogEntry{
 		Timestamp: time.Now().UTC(),
 		QueryName: name,

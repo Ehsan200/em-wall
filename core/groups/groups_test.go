@@ -36,17 +36,6 @@ func TestKnownGroups_PatternsLookValid(t *testing.T) {
 	}
 }
 
-func TestKnownGroups_DefaultActionIsValid(t *testing.T) {
-	for _, g := range KnownGroups() {
-		switch g.DefaultAction {
-		case "", "block", "allow":
-		default:
-			// "route" needs a binding the group can't know.
-			t.Errorf("group %q: DefaultAction %q must be empty, block or allow", g.Key, g.DefaultAction)
-		}
-	}
-}
-
 func TestFindByKey(t *testing.T) {
 	g := FindByKey("anthropic")
 	if g == nil {
@@ -704,20 +693,12 @@ func TestAnthropic_CoversDesktopMCPAndInboundCIDRs(t *testing.T) {
 	}
 }
 
-// teams-media must cover Teams' media relays (both naming schemes) and
-// Microsoft's published Teams media ranges, be applied as direct by
-// default, and win attribution over webrtc and microsoft for relay traffic,
-// while leaving Teams' signaling and app hosts to the microsoft group.
-func TestTeamsMedia_CoversRelaysAndMediaRanges(t *testing.T) {
-	g := FindByKey("teams-media")
-	if g == nil {
-		t.Fatal("teams-media group missing")
-	}
-	if g.DefaultAction != "allow" {
-		t.Errorf("teams-media exists to be applied as direct, DefaultAction = %q", g.DefaultAction)
-	}
+// The Teams call lists must cover the media relays (both naming schemes) and
+// Microsoft's published media ranges, and leave Teams' signaling and app
+// hosts out.
+func TestTeamsMediaLists(t *testing.T) {
 	covered := func(key string) bool {
-		for _, p := range g.Patterns {
+		for _, p := range append(append([]string{}, TeamsRelayPatterns...), TeamsMediaRanges...) {
 			if rules.MatchKey(p, key) {
 				return true
 			}
@@ -733,10 +714,7 @@ func TestTeamsMedia_CoversRelaysAndMediaRanges(t *testing.T) {
 		"52.123.255.254",
 	} {
 		if !covered(k) {
-			t.Errorf("teams-media must cover %q", k)
-		}
-		if gk, _, _ := GroupForKey(k); gk != "teams-media" {
-			t.Errorf("%s must be attributed to teams-media, got %q", k, gk)
+			t.Errorf("Teams media must cover %q", k)
 		}
 	}
 	for _, k := range []string{
@@ -749,12 +727,12 @@ func TestTeamsMedia_CoversRelaysAndMediaRanges(t *testing.T) {
 		"52.124.0.1",
 	} {
 		if covered(k) {
-			t.Errorf("teams-media must not cover %q", k)
+			t.Errorf("Teams media must not cover %q", k)
 		}
 	}
-	for _, p := range g.Patterns {
-		if ip, _, err := net.ParseCIDR(p); err == nil && ip.To4() == nil {
-			t.Errorf("teams-media is IPv4 only, got %s", p)
+	for _, p := range TeamsMediaRanges {
+		if ip, _, err := net.ParseCIDR(p); err != nil || ip.To4() == nil {
+			t.Errorf("Teams ranges are IPv4 only, got %s", p)
 		}
 	}
 }

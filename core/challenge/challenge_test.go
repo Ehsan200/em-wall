@@ -63,7 +63,7 @@ func TestProvidersAreConsistent(t *testing.T) {
 		}
 		for _, h := range p.Hosts {
 			covered := false
-			for _, fp := range p.FixPatterns {
+			for _, fp := range p.Patterns {
 				covered = covered || Covers(fp, h)
 			}
 			if !covered {

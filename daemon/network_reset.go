@@ -31,9 +31,12 @@ const (
 
 // primaryRoute fingerprints the primary IPv4 route from
 // State:/Network/Global/IPv4. "" when it can't be read (no network).
-func primaryRoute() string {
+func primaryRoute() string { return primaryRouteOf("IPv4") }
+
+// primaryRouteOf is primaryRoute for either family ("IPv4", "IPv6").
+func primaryRouteOf(family string) string {
 	cmd := exec.Command("/usr/sbin/scutil")
-	cmd.Stdin = strings.NewReader("show State:/Network/Global/IPv4\n")
+	cmd.Stdin = strings.NewReader("show State:/Network/Global/" + family + "\n")
 	out, err := cmd.Output()
 	if err != nil {
 		return ""

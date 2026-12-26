@@ -317,8 +317,15 @@ func (c *connStats) snapshot() connSnapshot {
 
 // displayUpstream turns a proxy-store name into what the user named it:
 // xray entries live behind hidden "_xray_NAME" proxy rows, subscription
-// exits behind "_xsub_ID" ones (shown as "sub:NAME").
+// exits behind "_xsub_ID" ones (shown as "sub:NAME"), and the direct
+// upstream shows as "direct" or its interface.
 func displayUpstream(name string) string {
+	if isDirectUpstream(name) {
+		if _, iface, ok := strings.Cut(name, ":"); ok {
+			return iface
+		}
+		return "direct"
+	}
 	if strings.HasPrefix(name, xray.SubProxyPrefix) {
 		if m := subExitLabels.Load(); m != nil {
 			if l, ok := (*m)[name]; ok {

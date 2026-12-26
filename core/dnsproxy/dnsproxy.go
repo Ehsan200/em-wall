@@ -88,10 +88,15 @@ type Config struct {
 	NegativeTTL uint32        // TTL on NXDOMAIN responses
 	RouteTTLMin time.Duration // floor on per-host route lifetime
 	Decider     *decision.Engine
-	Forwarder   Forwarder
-	Routes      RouteInstaller
-	Interfaces  InterfaceChecker // nil → no enforcement (allow-via-iface won't strictly enforce)
-	Proxies     ProxyResolver    // nil → no `proxy:` prefix support
+	// Override, when set, may replace the rule set's decision for a name.
+	// The daemon uses it where the right answer depends on more than the
+	// rules: call relays that go direct for now, and bot-check hosts that
+	// must reach the netstack so it can pick their exit. Must not block.
+	Override   func(name string, d decision.Decision) decision.Decision
+	Forwarder  Forwarder
+	Routes     RouteInstaller
+	Interfaces InterfaceChecker // nil → no enforcement (allow-via-iface won't strictly enforce)
+	Proxies    ProxyResolver    // nil → no `proxy:` prefix support
 	// EnableFakeIP turns on fake-IP for proxy:/xray: routed names: instead
 	// of resolving upstream, the server hands the client a synthetic IP
 	// from FakeIPv4CIDR, pins it to the proxy utun, and records the
@@ -255,6 +260,9 @@ func (s *Server) handle(w dns.ResponseWriter, req *dns.Msg) {
 	clientIP := remoteIP(w)
 
 	d := s.cfg.Decider.Decide(name)
+	if s.cfg.Override != nil {
+		d = s.cfg.Override(name, d)
+	}
 
 	switch d.Outcome {
 	case decision.OutcomeBlock:

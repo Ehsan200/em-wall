@@ -55,19 +55,41 @@ var stalePathTick = time.Second
 //
 // The world map (map.go) reads the same registry: each connection also
 // carries what it is for (flow) and byte counters, sampled into a small
-// rate window — only while the map is being watched.
+// rate window — only while the map is being watched. Relayed UDP flows
+// (QUIC, calls) are registered for the map alone: nothing here marks or
+// closes them, their own watchdog does (handleUDP).
 type liveConns struct {
 	mu     sync.Mutex
 	conns  map[*trackedConn]struct{}
+	udp    map[*flowMeter]struct{}
 	stale  atomic.Int64 // stale connections still open; 0 = sweeper idles
 	logger *log.Logger
 	// watchUntil (unix nanos): the map polled recently, so the sweeper
 	// tick samples rates. Past it, the tick does no per-connection work.
 	watchUntil atomic.Int64
+	// recording is set once the map history runs (map_history.go): bytes a
+	// connection moved since the last sample are then kept in gone when it
+	// closes, so short connections count too.
+	recording bool
+	gone      map[goneKey]flowBytes
 }
 
 func newLiveConns(logger *log.Logger) *liveConns {
-	return &liveConns{conns: map[*trackedConn]struct{}{}, logger: logger}
+	return &liveConns{conns: map[*trackedConn]struct{}{}, udp: map[*flowMeter]struct{}{}, logger: logger}
+}
+
+// flowMeter is what the map knows of one open connection or UDP flow.
+type flowMeter struct {
+	name   string   // proxy-store name of the upstream
+	flow   connFlow // what the connection is for; immutable
+	opened int64    // unix nanos at track
+	// up/down count bytes written (client → upstream) and read back. The
+	// only per-packet cost the map adds: one atomic add per Read/Write.
+	up, down atomic.Int64
+	// rate is the sampled window, touched only under liveConns.mu.
+	rate rateWindow
+	// seen is what the map history has already counted, under liveConns.mu.
+	seen flowBytes
 }
 
 // trackedConn wraps a connection's upstream side to see when the client's
@@ -75,21 +97,14 @@ func newLiveConns(logger *log.Logger) *liveConns {
 // the replies.
 type trackedConn struct {
 	net.Conn
-	name   string       // proxy-store name of the upstream
+	flowMeter
 	client net.Conn     // closed together with the upstream
-	flow   connFlow     // what the connection is for; immutable
-	opened int64        // unix nanos at track
 	since  atomic.Int64 // unix nanos of the oldest unanswered write; 0 = none
 	stale  atomic.Bool
 	closed atomic.Bool
-	// up/down count bytes written (client → upstream) and read back. The
-	// only per-packet cost the map adds: one atomic add per Read/Write.
-	up, down atomic.Int64
 	// tail remembers how the downstream ended (streamend.go). Touched only
 	// by the goroutine reading the upstream; read once the splice is over.
 	tail streamTail
-	// rate is the sampled window, touched only under liveConns.mu.
-	rate rateWindow
 }
 
 // connFlow is what a tracked connection carries, for the world map.
@@ -99,7 +114,12 @@ type connFlow struct {
 	Port   uint16
 	RuleID int64
 	Sent   int64 // opening bytes already forwarded before the splice
+	UDP    bool
+	Call   string // callService* when this is a call's media
 }
+
+// quic: UDP to the HTTPS port.
+func (f connFlow) quic() bool { return f.UDP && f.Port == 443 }
 
 func (t *trackedConn) Write(p []byte) (int, error) {
 	n, err := t.Conn.Write(p)
@@ -151,7 +171,7 @@ func (l *liveConns) trackFlow(name string, flow connFlow, client, upstream net.C
 	if l == nil {
 		return upstream, func() {}
 	}
-	t := &trackedConn{Conn: upstream, name: name, client: client, flow: flow, opened: time.Now().UnixNano()}
+	t := &trackedConn{Conn: upstream, client: client, flowMeter: flowMeter{name: name, flow: flow, opened: time.Now().UnixNano()}}
 	t.up.Store(flow.Sent)
 	l.mu.Lock()
 	l.conns[t] = struct{}{}
@@ -159,11 +179,113 @@ func (l *liveConns) trackFlow(name string, flow connFlow, client, upstream net.C
 	return t, func() {
 		l.mu.Lock()
 		delete(l.conns, t)
+		l.noteGoneLocked(&t.flowMeter)
 		l.mu.Unlock()
 		if t.stale.Load() {
 			l.stale.Add(-1)
 		}
 	}
+}
+
+// eachLocked calls fn for every open connection and UDP flow.
+func (l *liveConns) eachLocked(fn func(*flowMeter)) {
+	for t := range l.conns {
+		fn(&t.flowMeter)
+	}
+	for m := range l.udp {
+		fn(m)
+	}
+}
+
+// udpMeter counts one relayed UDP flow for the map. The flow can move to
+// another upstream (handleUDP's reassociate); from then on it is counted as
+// a new flow through that one. Safe on a nil receiver.
+type udpMeter struct {
+	live *liveConns
+	flow connFlow
+	cur  atomic.Pointer[flowMeter]
+
+	mu    sync.Mutex // orders move and end
+	ended bool
+}
+
+// trackUDP registers a UDP flow carried by name.
+func (l *liveConns) trackUDP(name string, flow connFlow) *udpMeter {
+	if l == nil {
+		return nil
+	}
+	flow.UDP = true
+	m := &udpMeter{live: l, flow: flow}
+	m.move(name)
+	return m
+}
+
+func (m *udpMeter) add(up, down int) {
+	if m == nil {
+		return
+	}
+	c := m.cur.Load()
+	if up > 0 {
+		c.up.Add(int64(up))
+	}
+	if down > 0 {
+		c.down.Add(int64(down))
+	}
+}
+
+// move counts the flow under name from now on.
+func (m *udpMeter) move(name string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ended {
+		return
+	}
+	next := &flowMeter{name: name, flow: m.flow, opened: time.Now().UnixNano()}
+	m.live.mu.Lock()
+	m.live.dropUDPLocked(m.cur.Swap(next))
+	m.live.udp[next] = struct{}{}
+	m.live.mu.Unlock()
+}
+
+// end unregisters the flow.
+func (m *udpMeter) end() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ended {
+		return
+	}
+	m.ended = true
+	m.live.mu.Lock()
+	m.live.dropUDPLocked(m.cur.Load())
+	m.live.mu.Unlock()
+}
+
+func (l *liveConns) dropUDPLocked(c *flowMeter) {
+	if c != nil {
+		delete(l.udp, c)
+		l.noteGoneLocked(c)
+	}
+}
+
+// hasHost reports whether a connection to host is open.
+func (l *liveConns) hasHost(host string) bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for t := range l.conns {
+		if strings.EqualFold(t.flow.Host, host) {
+			return true
+		}
+	}
+	return false
 }
 
 // markStale flags every open connection through one of names. Returns how
@@ -358,13 +480,13 @@ func (l *liveConns) sampleRates(now time.Time) {
 	}
 	at := now.UnixNano()
 	l.mu.Lock()
-	for t := range l.conns {
+	l.eachLocked(func(t *flowMeter) {
 		t.rate.add(rateSample{at: at, up: t.up.Load(), down: t.down.Load()})
-	}
+	})
 	l.mu.Unlock()
 }
 
-// liveFlow is one open connection as the map sees it.
+// liveFlow is one open connection or UDP flow as the map sees it.
 type liveFlow struct {
 	name             string // proxy-store name of the upstream
 	flow             connFlow
@@ -383,8 +505,8 @@ func (l *liveConns) flows(now time.Time) []liveFlow {
 	at := now.UnixNano()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	out := make([]liveFlow, 0, len(l.conns))
-	for t := range l.conns {
+	out := make([]liveFlow, 0, len(l.conns)+len(l.udp))
+	l.eachLocked(func(t *flowMeter) {
 		cur := rateSample{at: at, up: t.up.Load(), down: t.down.Load()}
 		f := liveFlow{name: t.name, flow: t.flow, up: cur.up, down: cur.down}
 		var ok bool
@@ -394,6 +516,6 @@ func (l *liveConns) flows(now time.Time) []liveFlow {
 			}
 		}
 		out = append(out, f)
-	}
+	})
 	return out
 }

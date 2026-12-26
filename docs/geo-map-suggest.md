@@ -9,8 +9,7 @@ Three features on one shared base:
 2. **Group suggestions** — a geosite tag seen in DNS traffic that no group
    covers becomes a one-click custom group; dismissable.
 3. **World map** — live proxied flows drawn hop by hop (you → pool node →
-   server → exit → destination) at city precision, with group icons moving
-   along the arcs.
+   server → exit → destination) at city precision.
 
 ## Hard invariant: existing groups and rules never break
 
@@ -163,13 +162,17 @@ matching rule's pattern. Hops per flow:
 All lookups go through `geoDB.Locate`; nothing is sent anywhere new.
 Flows aggregate by (group, iface, upstream, pool, dest country+city).
 
-Frontend: new **Map** tab. `d3-geo` + `topojson-client` + world-atlas
-`countries-110m.json` (bundled, no CDN). Arcs between hops, group icons
-(`GroupIcon.vue`) travelling along them, speed/width ∝ rate, colour = group
-colour. Filters: group, set. Hover: hop card (city, country, org/ASN, IP,
-role, uncertain note, anycast note). City clusters. Polls `MapPaths` every
-2 s while visible (pause when hidden, like other panels). Banner when
-`cityData` is false ("country precision — city data downloading").
+`map.history`: the last 30 minutes of the same flows, recorded in memory
+every 10 s (rates, servers that were out, events).
+
+Frontend (redesigned 2026-12): `d3-geo` + `topojson-client` + world-atlas
+`countries-110m.json` (bundled, no CDN) on a canvas. Two views of the same
+data: **Globe** (one strand per app, bundled where apps share a server) and
+**Flow** (you → pool node → server → app). A list beside it with speeds and
+the countries sites see, a timeline to look back or play, a direct-traffic
+switch, leaks as dashed lines, full screen. It never changes a rule. Polls
+`MapPaths` every 2 s while visible. A note when `cityData` is false.
+
 
 ## Defaults
 

@@ -201,8 +201,10 @@ func proxyDialContext(dialer proxy.Dialer) dialContext {
 // through utunN exactly the way em-wall's per-host routes would send a
 // rule's matched traffic. Best-effort: a utun with no usable scoped
 // route will simply time out in probeExitIPVia.
-func boundDialContext(ifIndex int) dialContext {
-	d := &net.Dialer{
+func boundDialContext(ifIndex int) dialContext { return boundDialer(ifIndex).DialContext }
+
+func boundDialer(ifIndex int) *net.Dialer {
+	return &net.Dialer{
 		Control: func(network, _ string, c syscall.RawConn) error {
 			var serr error
 			if cerr := c.Control(func(fd uintptr) {
@@ -217,7 +219,6 @@ func boundDialContext(ifIndex int) dialContext {
 			return serr
 		},
 	}
-	return d.DialContext
 }
 
 // exitCandidate is one egress path the exit-IP probe can try. name is

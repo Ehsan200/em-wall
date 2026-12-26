@@ -86,9 +86,7 @@ func (d *handlerDeps) setPower(ctx context.Context, name string) error {
 
 	var errs []error
 	if to != decision.ModeOn {
-		if d.router != nil {
-			d.router.Flush(ctx)
-		}
+		d.flushRoutes(ctx)
 		if d.xraySup != nil {
 			if n := d.xraySup.live.closeAll(); n > 0 {
 				log.Printf("em-walld: power %s: closed %d proxied connection(s)", powerName(to), n)
@@ -108,6 +106,8 @@ func (d *handlerDeps) setPower(ctx context.Context, name string) error {
 	if to == decision.ModeOn {
 		d.reconcileIPRoutes(ctx)
 	}
+	d.calls.kick() // measure again, or note that everything is direct now
+	d.mapHist.event(ipc.MapEventPower, powerName(to))
 	log.Printf("em-walld: power %s → %s", powerName(from), powerName(to))
 	if len(errs) > 0 {
 		// The mode change itself happened; what failed is retried by the

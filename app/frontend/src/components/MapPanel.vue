@@ -1,499 +1,319 @@
 <script lang="ts" setup>
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { startPoll } from '../poll';
-import { MapPaths, Leaks, AddRule } from '../../wailsjs/go/main/App';
-import type { ipc } from '../../wailsjs/go/models';
-import GroupIcon from './GroupIcon.vue';
-import SearchSelect from './SearchSelect.vue';
-import WorldMap from './map/WorldMap.vue';
-import { flowKey, flowRate, fmtRate, fmtBytes, groupColor, hasGroupIcon, hopShortPlace, placed } from './map/types';
-import type { MapResult, ViewFlow } from './map/types';
+import { MapPaths, MapHistory, Leaks } from '../../wailsjs/go/main/App';
+import { WindowFullscreen, WindowIsFullscreen, WindowUnfullscreen } from '../../wailsjs/runtime/runtime';
+import MapSide from './map/MapSide.vue';
+import MapTimeline from './map/MapTimeline.vue';
+import TrafficScene from './map/TrafficScene.vue';
+import { History, SPAN, Smoother, buildView, exitCountries, shares } from './map/model';
+import type { Band, CountryShare, View } from './map/model';
+import type { Insets, Mode } from './map/scene';
+import type { Leak, MapEvent, MapFlow, MapHistoryResult, MapHop, MapResult } from './map/types';
 import type { MockOptions } from './map/mock';
 
-// World map of live proxied flows: you → pool node → server → exit →
-// destination, one arc per hop, the group's icon travelling along it. All
-// the data comes from map.paths (the daemon locates hops in its offline
-// geo DB); this panel only draws it.
+// Live traffic on a globe or as a flow diagram: which app goes through
+// which server, and where that puts you. Data: map.paths every 2 s,
+// leaks.list, and map.history for the last 30 minutes. It only shows
+// things; nothing here changes a rule.
+const emit = defineEmits<{ (e: 'draft-rule', pattern: string, iface: string): void }>();
 
-const result = ref<MapResult | null>(null);
-const error = ref('');
+// ---- data ----
+const EMPTY: View = { rows: [], down: [], rate: 0, conns: 0 };
+const view = shallowRef<View>(EMPTY);
+const countries = shallowRef<CountryShare[]>([]);
+const trails = shallowRef(new Map<string, number[]>());
 const loaded = ref(false);
-let stopPoll: (() => void) | undefined;
-let seq = 0;
+const error = ref('');
+const cityData = ref(true);
+const allDirect = ref(false); // em-wall is off or on blocks only
+const now = ref(Date.now() / 1000);
 
-// Dev-only sample data (see map/mock.ts for how to switch it on). The
-// import.meta.env.DEV guard is folded at build time, so a production
-// bundle never contains the mock.
+const history = new History();
+const past = shallowRef<{ bands: Band[]; times: number[]; events: MapEvent[] }>({ bands: [], times: [], events: [] });
+const smoother = new Smoother();
+let live: { result: MapResult; leaks: Leak[] } | null = null;
+let you: MapHop | undefined;
+let stops: (() => void)[] = [];
+let seq = 0, polls = 0, fetches = 0;
+
+// Dev-only sample data (map/mock.ts). The import.meta.env.DEV guard is
+// folded at build time, so a production bundle never contains it.
 const mock = ref<MockOptions | null>(null);
-let mockPaths: ((o: MockOptions) => MapResult) | null = null;
+let mocks: typeof import('./map/mock') | null = null;
 
-async function refresh() {
+function saved<T>(key: string, fallback: T): T {
+  try { const v = localStorage.getItem(key); return v === null ? fallback : (JSON.parse(v) as T); } catch { return fallback; }
+}
+const save = (key: string, v: unknown) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* storage unavailable */ } };
+const mode = ref<Mode>(saved<Mode>('em-wall.map.view', 'globe') === 'flow' ? 'flow' : 'globe');
+const showDirect = ref(saved('em-wall.map.direct', false));
+// A call sent direct is em-wall's own doing (Settings → Calls), so it shows
+// either way.
+const shown = (f: MapFlow) => showDirect.value || !f.direct || !!f.call;
+watch(mode, (m) => save('em-wall.map.view', m));
+
+async function poll() {
   const mine = ++seq;
   try {
-    let got: MapResult;
-    if (mock.value && mockPaths) got = mockPaths(mock.value);
-    // Filters are applied here, not in the call: the select options are
-    // derived from the current flows, and a server-side filter would
-    // shrink them to the one already chosen.
-    else got = (await MapPaths('', '')) as unknown as MapResult;
+    const result: MapResult = mock.value && mocks ? mocks.mockPaths(mock.value, showDirect.value) : (await MapPaths(showDirect.value) as unknown as MapResult);
+    let leaks = live?.leaks ?? [];
+    if (polls++ % 3 === 0) { // the daemon rescans every 10 s at most
+      if (mock.value && mocks) leaks = mocks.mockLeaks(mock.value);
+      else { const l = await Leaks(); leaks = l.active ? ((l.leaks ?? []) as unknown as Leak[]) : []; }
+    }
     if (mine !== seq) return;
-    result.value = got;
+    const direct = result.mode === 'direct';
+    if (direct !== allDirect.value) { allDirect.value = direct; smoother.clear(); }
+    live = { result: { ...result, flows: smoother.update(result.flows ?? [], Date.now()) }, leaks: direct ? [] : leaks };
+    you = result.you;
+    cityData.value = result.cityData;
     error.value = '';
   } catch (e: any) {
     if (mine !== seq) return;
     error.value = String(e?.message ?? e);
   }
   loaded.value = true;
+  now.value = Date.now() / 1000;
+  if (when.value === null) refresh();
 }
 
-// ---- leaks ----
-// Connections that go out directly although a route rule means them to be
-// routed (daemon/leaks.go): an app that skipped em-wall's DNS. Polled
-// slower than the map; the daemon rescans at most every 10s anyway.
-const leaks = ref<ipc.LeakDTO[]>([]);
-const leaksOpen = ref(false);
-const leakBusy = ref('');
-const leakError = ref('');
-// Ranges added from here this session: the old sockets stay direct until
-// the app reconnects, so the finding lingers; don't offer the fix twice.
-const leakAdded = ref(new Set<string>());
-let leakTick = 0;
-async function refreshLeaks(force = false) {
-  if (mock.value) return;
-  if (!force && leakTick++ % 3 !== 0) return;
+async function pollHistory() {
+  const whole = fetches++ % 6 === 0; // now and then everything: names and places may have changed
   try {
-    const r = await Leaks();
-    leaks.value = r.active ? (r.leaks ?? []) : [];
-  } catch { /* an older daemon without leaks.list */ }
+    const since = whole ? 0 : history.last;
+    const r = mock.value && mocks ? mocks.mockHistory(mock.value, since) : ((await MapHistory(since)) as unknown as MapHistoryResult);
+    history.merge(r, whole);
+    past.value = { bands: history.bands(), times: history.samples.map((s) => s.at), events: [...history.events] };
+  } catch { fetches = 0; /* no history: the timeline stays hidden */ }
 }
-function leakOwner(l: ipc.LeakDTO): string {
-  return l.groupName || l.org || l.ip;
+
+// refresh rebuilds the picture for the moment shown.
+function refresh() {
+  if (when.value !== null) {
+    const flows = history.flowsAt(when.value).filter(shown);
+    view.value = buildView({ flows, down: history.downAt(when.value), you });
+  } else if (live) {
+    const flows = (live.result.flows ?? []).filter((f) => allDirect.value || shown(f));
+    view.value = buildView({ flows, leaks: live.leaks, down: live.result.down ?? [], you, allDirect: allDirect.value });
+    const next = new Map<string, number[]>();
+    for (const r of view.value.rows) next.set(r.id, [...(trails.value.get(r.id) ?? []).slice(-22), r.rate]);
+    trails.value = next;
+  }
+  countries.value = shares(view.value, you);
+  if (country.value && !countries.value.some((c) => c.country === country.value)) country.value = '';
 }
-async function routeLeak(l: ipc.LeakDTO) {
-  leakBusy.value = l.suggest;
-  leakError.value = '';
+
+function toggleDirect() {
+  showDirect.value = !showDirect.value;
+  save('em-wall.map.direct', showDirect.value);
+  refresh();
+  void poll();
+}
+
+// ---- time ----
+const when = ref<number | null>(null); // unix seconds, null = live
+const playing = ref(false);
+let player = 0;
+const agoText = computed(() => {
+  const m = Math.round((now.value - (when.value ?? now.value)) / 60);
+  return m < 1 ? 'Less than a minute ago' : `${m} min ago`;
+});
+function seek(t: number | null) {
+  when.value = t;
+  refresh();
+}
+function pause() { playing.value = false; window.clearInterval(player); }
+function togglePlay() {
+  if (playing.value) { pause(); return; }
+  if (when.value === null) seek(past.value.times[0] ?? null);
+  playing.value = true;
+  let last = performance.now();
+  player = window.setInterval(() => { // half an hour in half a minute
+    const ts = performance.now(), t = (when.value ?? now.value) + ((ts - last) / 1000) * 60;
+    last = ts;
+    if (t >= Date.now() / 1000 - 5) { pause(); seek(null); } else seek(t);
+  }, 120);
+}
+
+// ---- what is highlighted ----
+const hovered = shallowRef<Set<string> | null>(null);
+const picked = ref<string | null>(null);
+const country = ref('');
+const chosen = computed<Set<string> | null>((old) => {
+  const ids = picked.value ? [picked.value] : country.value ? view.value.rows.filter((r) => exitCountries(r).has(country.value)).map((r) => r.id) : null;
+  // The same rows: the same set, so a poll doesn't turn the globe again.
+  if (ids && old && ids.length === old.size && ids.every((i) => old.has(i))) return old;
+  return ids ? new Set(ids) : null;
+});
+const lit = computed(() => hovered.value ?? chosen.value);
+function onHover(rows: string[] | null) { hovered.value = rows ? new Set(rows) : null; }
+function onPick(row: string | null) {
+  hovered.value = null;
+  picked.value = row && row !== picked.value ? row : null;
+  if (!row) country.value = '';
+}
+function onCountry(c: string) { picked.value = null; country.value = c === country.value ? '' : c; }
+// A pick goes when its row does; not while looking back, where rows come and go.
+watch(view, (v) => { if (picked.value && when.value === null && !v.rows.some((r) => r.id === picked.value)) picked.value = null; });
+
+// ---- layout ----
+const root = ref<HTMLElement | null>(null);
+const topEl = ref<HTMLElement | null>(null);
+const side = ref<InstanceType<typeof MapSide> | null>(null);
+const time = ref<InstanceType<typeof MapTimeline> | null>(null);
+const scene = ref<InstanceType<typeof TrafficScene> | null>(null);
+const insets = shallowRef<Insets>({ l: 14, t: 60, r: 330, b: 120 });
+let ro: ResizeObserver | null = null;
+// layout tells the scene which part of it nothing covers.
+function layout() {
+  const box = root.value?.getBoundingClientRect(), s = side.value?.$el?.getBoundingClientRect() as DOMRect | undefined;
+  if (!box?.width || !s || !topEl.value) return;
+  const below = s.left - box.left < 60; // narrow window: the list is under the map
+  const t = (time.value?.$el as HTMLElement | undefined)?.getBoundingClientRect();
+  const next = {
+    l: 14, t: topEl.value.getBoundingClientRect().bottom - box.top + 10,
+    r: below ? 14 : box.right - s.left + 10,
+    b: box.bottom - (t?.top ?? (below ? s.top : box.bottom - 6)) + 10,
+  };
+  const o = insets.value;
+  if (o.t !== next.t || o.r !== next.r || o.b !== next.b) insets.value = next;
+}
+const hasPast = computed(() => past.value.times.length > 1);
+watch(hasPast, () => nextTick(layout));
+
+// ---- full screen ----
+// The map takes the whole window, and the window the whole screen. The
+// window goes back only if it was us who enlarged it.
+const full = ref(false);
+let enlarged = 0; // when we did
+async function enterFull() {
+  full.value = true;
   try {
-    await AddRule(l.suggest, 'route', l.ruleIface, true, false);
-    leakAdded.value = new Set([...leakAdded.value, l.suggest]);
-  } catch (e: any) {
-    const msg = String(e?.message ?? e);
-    leakError.value = msg.startsWith('multi-exit:')
-      ? `${l.ruleIface} leaves from several exit IPs — add the rule ${l.suggest} from the Rules tab to confirm that.`
-      : msg;
-  }
-  leakBusy.value = '';
+    if (!(await WindowIsFullscreen())) { enlarged = Date.now(); WindowFullscreen(); }
+  } catch { /* not in the app window (dev in a browser) */ }
+}
+function leaveFull() {
+  full.value = false;
+  if (enlarged) WindowUnfullscreen();
+  enlarged = 0;
+}
+// The green button and ⌃⌘F leave full screen without telling us.
+async function onResize() {
+  if (!enlarged || Date.now() - enlarged < 2000) return;
+  try { if (!(await WindowIsFullscreen())) { enlarged = 0; full.value = false; } } catch { /* as above */ }
 }
 
-// ---- filters ----
-// "" in the select means "all"; a flow with no group gets its own value.
-const NO_GROUP = '__none__';
-function groupValue(g: string): string { return g || NO_GROUP; }
-
-// em-wall is switched off: the daemon answers with direct connections.
-const direct = computed(() => result.value?.mode === 'direct');
-
-const groupFilter = ref('');
-const ifaceFilter = ref('');
-
-const allFlows = computed<ViewFlow[]>(() =>
-  (result.value?.flows ?? []).map((f) => ({
-    key: flowKey(f),
-    flow: f,
-    color: groupColor(f),
-    rate: flowRate(f),
-    label: f.groupName || f.group || 'No group',
-  })));
-
-const groupOptions = computed(() => {
-  const m = new Map<string, string>();
-  for (const vf of allFlows.value) m.set(groupValue(vf.flow.group), vf.label);
-  // Keep the chosen group listed after its last flow ends.
-  if (groupFilter.value && !m.has(groupFilter.value)) m.set(groupFilter.value, groupFilter.value);
-  return [...m.entries()].sort((a, b) => a[1].localeCompare(b[1]));
-});
-const ifaceOptions = computed(() => {
-  const s = new Set<string>();
-  for (const vf of allFlows.value) {
-    if (!groupFilter.value || groupValue(vf.flow.group) === groupFilter.value) {
-      if (vf.flow.iface) s.add(vf.flow.iface);
-    }
-  }
-  if (ifaceFilter.value) s.add(ifaceFilter.value);
-  return [...s].sort();
-});
-
-const flows = computed(() =>
-  allFlows.value
-    .filter((vf) => !groupFilter.value || groupValue(vf.flow.group) === groupFilter.value)
-    .filter((vf) => !ifaceFilter.value || vf.flow.iface === ifaceFilter.value)
-    .sort((a, b) => b.rate - a.rate || b.flow.conns - a.flow.conns));
-
-const totals = computed(() => {
-  let up = 0, down = 0, conns = 0;
-  for (const vf of flows.value) { up += vf.flow.rateUp || 0; down += vf.flow.rateDown || 0; conns += vf.flow.conns || 0; }
-  return { up, down, conns };
-});
-
-const unplacedHops = computed(() => {
-  let n = 0;
-  for (const vf of flows.value) for (const h of vf.flow.hops ?? []) if (!placed(h)) n++;
-  return n;
-});
-
-// ---- view ----
-const fit = ref(true);
-
-const reducedMotion = ref(false);
-let mq: MediaQueryList | undefined;
-const onMq = () => { reducedMotion.value = !!mq?.matches; };
-
-// ---- highlight / selection ----
-const hover = ref<string[]>([]);
-const selected = ref<string | null>(null);
-const active = computed(() => (selected.value ? [selected.value, ...hover.value] : hover.value));
-const activeSet = computed(() => new Set(active.value));
-
-// A selection whose flow ended goes away with it.
-watch(allFlows, (fs) => {
-  if (selected.value && !fs.some((f) => f.key === selected.value)) selected.value = null;
-});
-
-const listEl = ref<HTMLElement | null>(null);
-function onMapSelect(key: string | null) {
-  selected.value = key && selected.value !== key ? key : null;
-  if (selected.value) {
-    nextTick(() => {
-      listEl.value?.querySelector<HTMLElement>(`[data-key="${CSS.escape(selected.value!)}"]`)
-        ?.scrollIntoView({ block: 'nearest' });
-    });
-  }
-}
-function toggleRow(key: string) {
-  selected.value = selected.value === key ? null : key;
-}
-
-function pathSummary(vf: ViewFlow): string {
-  return (vf.flow.hops ?? []).map(hopShortPlace).join(' → ');
-}
-function appsText(vf: ViewFlow): string {
-  const as = vf.flow.apps ?? [];
-  return as.length > 2 ? `${as.slice(0, 2).join(', ')} +${as.length - 2}` : as.join(', ');
-}
-function hostsText(vf: ViewFlow): string {
-  const hs = vf.flow.hosts ?? [];
-  if (!hs.length) return '—';
-  return hs.length > 2 ? `${hs.slice(0, 2).join(', ')} +${hs.length - 2}` : hs.join(', ');
+function onKey(e: KeyboardEvent) {
+  const el = e.target as HTMLElement;
+  if (e.metaKey || e.ctrlKey || e.altKey || el.closest?.('input, textarea, [contenteditable]')) return;
+  if (document.querySelector('.tour-card, [role="dialog"][aria-modal="true"]')) return;
+  if (e.key === 'f' || e.key === 'F') { if (full.value) leaveFull(); else void enterFull(); return; }
+  if (e.key !== 'Escape') return;
+  if (scene.value?.closeCard()) return;
+  if (picked.value || country.value) { picked.value = null; country.value = ''; } else if (full.value) leaveFull();
 }
 
 onMounted(async () => {
-  mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-  onMq();
-  mq.addEventListener('change', onMq);
+  window.addEventListener('keydown', onKey);
+  window.addEventListener('resize', onResize);
+  ro = new ResizeObserver(layout);
+  for (const el of [root.value, topEl.value, side.value?.$el]) if (el) ro.observe(el);
   if (import.meta.env.DEV) {
-    const m = await import('./map/mock');
-    mock.value = m.mockOptions();
-    mockPaths = m.mockPaths;
+    mocks = await import('./map/mock');
+    mock.value = mocks.mockOptions();
   }
-  await refresh();
-  refreshLeaks(true);
-  stopPoll = startPoll(() => { refreshLeaks(); return refresh(); }, 2000);
+  stops = [startPoll(poll, 2000), startPoll(pollHistory, 10_000)];
+  await Promise.all([poll(), pollHistory()]);
 });
 onUnmounted(() => {
-  stopPoll?.();
-  mq?.removeEventListener('change', onMq);
+  window.removeEventListener('keydown', onKey);
+  window.removeEventListener('resize', onResize);
+  ro?.disconnect();
+  stops.forEach((s) => s());
+  pause();
+  if (full.value) leaveFull();
 });
 </script>
 
 <template>
-  <div class="panel map-panel">
-    <div class="head" data-tour="map-head">
-      <h2>Map</h2>
-      <span v-if="mock" class="mock-pill" title="Dev build showing sample data (map/mock.ts)">sample data</span>
-      <div class="filters">
-        <SearchSelect v-model="groupFilter" :aria-label="direct ? 'Group or app' : 'Group'" @change="ifaceFilter = ''"
-                      :options="[{ value: '', label: direct ? 'All groups & apps' : 'All groups' }, ...groupOptions.map(([g, name]) => ({ value: g, label: name }))]"
-                      :search-placeholder="direct ? 'search groups & apps…' : 'search groups…'" style="min-width: 160px" />
-        <SearchSelect v-if="!direct" v-model="ifaceFilter" aria-label="Set"
-                      :options="[{ value: '', label: 'All sets' }, ...ifaceOptions]"
-                      search-placeholder="search sets…" style="min-width: 160px" />
-        <div class="seg-group" role="group" aria-label="View">
-          <button class="seg" :class="{ active: fit }" @click="fit = true">Fit paths</button>
-          <button class="seg" :class="{ active: !fit }" @click="fit = false">World</button>
+  <div ref="root" class="map" :class="{ full }">
+    <TrafficScene ref="scene" :view="view" :mode="mode" :countries="countries" :insets="insets" :lit="lit" :picked="chosen"
+                  :time="(when ?? now) * 1000" @hover="onHover" @pick="onPick" />
+
+    <div ref="topEl" class="top">
+      <div class="bar" data-tour="map-head">
+        <h2>Map</h2>
+        <div class="seg" role="group" aria-label="View">
+          <button :aria-pressed="mode === 'globe'" @click="mode = 'globe'">Globe</button>
+          <button :aria-pressed="mode === 'flow'" @click="mode = 'flow'">Flow</button>
         </div>
+        <button v-if="!allDirect" class="tog" role="switch" :aria-checked="showDirect"
+                title="Also show connections no rule sends through a proxy" @click="toggleDirect"><i></i>Show direct traffic</button>
+        <button class="icon" :aria-label="full ? 'Leave full screen' : 'Full screen'" :title="full ? 'Leave full screen (Esc)' : 'Full screen (F)'"
+                data-tour="map-full" @click="full ? leaveFull() : enterFull()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path :d="full ? 'M9 3v6H3M15 3v6h6M9 21v-6H3M15 21v-6h6' : 'M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6'" />
+          </svg>
+        </button>
+        <span v-if="mock" class="sample" title="Dev build showing sample data (map/mock.ts)">Sample data</span>
       </div>
-      <div v-if="loaded && flows.length" class="totals muted">
-        <span>{{ flows.length }} {{ flows.length === 1 ? 'flow' : 'flows' }}</span>
-        <span>{{ totals.conns }} conn</span>
-        <span>↓ {{ fmtRate(totals.down) }}</span>
-        <span>↑ {{ fmtRate(totals.up) }}</span>
-      </div>
+      <p v-if="error" class="note bad">{{ error }}</p>
+      <p v-if="allDirect" class="note">Nothing goes through a proxy right now, so this is what your apps connect to directly.</p>
+      <p v-if="loaded && !cityData" class="note">City data is still downloading. Until then everything sits at the centre of its country.</p>
     </div>
 
-    <div v-if="error" class="error">{{ error }}</div>
-    <div v-if="leaks.length && !direct" class="leaks" data-tour="map-leaks">
-      <button class="leaks-head" :aria-expanded="leaksOpen" @click="leaksOpen = !leaksOpen">
-        <span>⚠ {{ leaks.length }} {{ leaks.length === 1 ? 'connection bypasses' : 'connections bypass' }} your route rules</span>
-        <span class="muted">{{ leaksOpen ? 'hide' : 'show' }}</span>
-      </button>
-      <template v-if="leaksOpen">
-        <p class="muted leaks-why">
-          These apps reached a service you route through a proxy, but went out directly. Usually the app
-          didn't ask em-wall's DNS: it uses fixed IP addresses (Telegram does), its own secure DNS, or an
-          answer it cached earlier. Routing the service's IP range catches them.
-        </p>
-        <div v-if="leakError" class="error">{{ leakError }}</div>
-        <table class="leaks-table">
-          <thead><tr><th>App</th><th>Address</th><th>Should go via</th><th>Went via</th><th></th></tr></thead>
-          <tbody>
-            <tr v-for="l in leaks" :key="l.app + l.ip">
-              <td>{{ l.app }} <span v-if="!l.conns" class="muted" title="Not open right now">(earlier)</span></td>
-              <td :title="[l.org, l.country].filter(Boolean).join(' · ')">{{ l.ip }}<span class="muted"> · {{ leakOwner(l) }}</span></td>
-              <td><code>{{ l.ruleIface }}</code> <span class="muted">({{ l.rulePattern }})</span></td>
-              <td><code>{{ l.iface || '?' }}</code></td>
-              <td class="act">
-                <template v-if="l.kind === 'route-missing'">
-                  <span class="muted" title="An IP rule covers this address, but this connection isn't using its route. It may predate the rule; restarting the app usually fixes it.">IP rule exists</span>
-                </template>
-                <span v-else-if="leakAdded.has(l.suggest)" class="muted">Added · new connections use it</span>
-                <button v-else :disabled="leakBusy === l.suggest" @click="routeLeak(l)"
-                        :title="`Add a rule routing ${l.suggest} via ${l.ruleIface}`">
-                  Route {{ l.suggest }}
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </template>
-    </div>
-    <div v-if="direct" class="banner">
-      Nothing goes through a proxy right now (em-wall is off, or set to Blocks only). These are the
-      connections apps on this Mac make directly, read from the system's connection table, shown by
-      app and by the network they reach. There are no hostnames, because the table only has addresses.
-    </div>
-    <div v-if="result && !result.cityData" class="banner">
-      Country precision — city data is downloading. Hops sit at their country's centre until it arrives.
-    </div>
-
-    <div v-if="!loaded" class="body">
-      <div class="skeleton map-skel"></div>
-      <div class="side"><div class="skeleton-stack"><span v-for="i in 5" :key="i" class="skeleton" style="height: 44px"></span></div></div>
-    </div>
-
-    <div v-else-if="!allFlows.length && !error && direct" class="empty">
-      <strong>No direct connections right now</strong>
-      <span class="muted">Apps' connections to the internet show up here while proxies are off.</span>
-    </div>
-    <div v-else-if="!allFlows.length && !error" class="empty">
-      <strong>No proxied connections right now</strong>
-      <span class="muted">
-        Flows show up here while traffic goes through a <code>proxy:</code>, <code>xray:</code> or
-        <code>xrayset:</code> rule. Direct and blocked traffic isn't drawn.
-      </span>
-    </div>
-
-    <div v-else-if="allFlows.length" class="body">
-      <div class="map-col">
-        <WorldMap :flows="flows" :active="active" :fit="fit" :reducedMotion="reducedMotion"
-                  @hover="(k: string[]) => hover = k" @select="onMapSelect" />
-        <div class="legend muted">
-          <span><i class="dot r-you"></i>You</span>
-          <template v-if="!direct">
-            <span><i class="dot r-pool"></i>Pool node</span>
-            <span><i class="dot r-server"></i>Server</span>
-            <span><i class="dot r-exit"></i>Exit</span>
-          </template>
-          <span><i class="dot r-dest"></i>Destination</span>
-          <span><i class="dash"></i>Uncertain</span>
-          <span><i class="ring"></i>Anycast</span>
-          <span><i class="hollow"></i>Country only</span>
-          <span v-if="unplacedHops">{{ unplacedHops }} {{ unplacedHops === 1 ? 'hop' : 'hops' }} without a location</span>
-        </div>
-      </div>
-
-      <div ref="listEl" class="side" role="list">
-        <div v-if="!flows.length" class="muted none">No flows match these filters.</div>
-        <div v-for="vf in flows" :key="vf.key" :data-key="vf.key" role="listitem" tabindex="0"
-             class="row-item" :class="{ active: activeSet.has(vf.key), selected: selected === vf.key }"
-             :style="{ '--c': vf.color }"
-             @mouseenter="hover = [vf.key]" @mouseleave="hover = []"
-             @focus="hover = [vf.key]" @blur="hover = []"
-             @click="toggleRow(vf.key)" @keydown.enter.prevent="toggleRow(vf.key)">
-          <div class="r1">
-            <GroupIcon v-if="hasGroupIcon(vf.flow)" :groupKey="vf.flow.group" :size="18" />
-            <span v-else class="nogroup">{{ vf.flow.direct ? vf.label.charAt(0) : '' }}</span>
-            <strong class="name">{{ vf.label }}</strong>
-            <span class="rate">{{ fmtRate(vf.rate) }}</span>
-          </div>
-          <div class="r2 muted">
-            <code>{{ vf.flow.iface }}</code>
-            <template v-if="vf.flow.upstream && vf.flow.upstream !== vf.flow.iface"> · {{ vf.flow.upstream }}</template>
-            <span v-if="vf.flow.apps?.length" class="apps" :title="vf.flow.apps.join('\n')"> · {{ appsText(vf) }}</span>
-            <span class="conns">{{ vf.flow.conns }} conn</span>
-          </div>
-          <div class="r3" :title="(vf.flow.hosts ?? []).join('\n')">{{ hostsText(vf) }}</div>
-          <div class="r4 muted" :title="pathSummary(vf)">{{ pathSummary(vf) }}</div>
-          <div v-if="selected === vf.key" class="r5 muted">
-            ↓ {{ fmtRate(vf.flow.rateDown) }} ({{ fmtBytes(vf.flow.bytesDown) }})
-            · ↑ {{ fmtRate(vf.flow.rateUp) }} ({{ fmtBytes(vf.flow.bytesUp) }})
-          </div>
-        </div>
+    <div v-if="loaded && !error && !view.rows.length" class="empty" :style="{ left: insets.l + 'px', right: insets.r + 'px', top: insets.t + 'px', bottom: insets.b + 'px' }">
+      <div>
+        <strong>{{ when !== null ? 'Nothing was going through a proxy' : allDirect ? 'No connections right now' : 'Nothing goes through a proxy right now' }}</strong>
+        <span v-if="when === null && !allDirect">Traffic shows up here as soon as a rule routes it.</span>
       </div>
     </div>
+
+    <MapSide ref="side" class="glass side" :view="view" :countries="countries" :country="country" :picked="picked" :hovered="hovered" :trails="when === null ? trails : new Map()"
+             @hover="onHover" @pick="onPick" @country="onCountry" @draft-rule="(p, i) => emit('draft-rule', p, i)" />
+
+    <div v-if="when !== null" class="ago glass" :style="{ right: insets.r + 'px', left: insets.l + 'px', bottom: insets.b - 2 + 'px' }">
+      <span>{{ agoText }}</span><button @click="pause(); seek(null)">Back to live</button>
+    </div>
+    <MapTimeline v-if="hasPast" ref="time" class="glass time" data-tour="map-time" :bands="past.bands" :times="past.times" :events="past.events"
+                 :now="now" :when="when" :playing="playing" :lit="lit" @seek="(t) => { pause(); seek(t); }" @play="togglePlay" />
   </div>
 </template>
 
 <style scoped>
-.map-panel {
-  /* Role palette, shared with the map and the hop card. */
-  --map-you: var(--accent);
-  --map-pool: var(--warn);
-  --map-server: #b48cff;
-  --map-exit: var(--success);
-  --map-dest: var(--text);
-  --map-ocean: var(--bg);
-  --map-land: var(--panel-2);
-  --map-border: var(--border);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  min-height: 0;
+.map { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--bg); }
+.map.full { position: fixed; inset: 0; z-index: 40; }
+.glass { background: rgba(26, 26, 34, 0.93); border: 1px solid var(--border); border-radius: 12px; }
+.top { position: absolute; left: 14px; right: 334px; top: 12px; display: grid; gap: 8px; justify-items: start; pointer-events: none; }
+.top > * { pointer-events: auto; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; }
+h2 { margin: 0 2px 0 0; font-size: 16px; font-weight: 600; }
+.seg { display: flex; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: rgba(26, 26, 34, 0.93); }
+.seg button { padding: 4px 13px; border: 0; border-radius: 6px; background: none; color: var(--text-dim); }
+.seg button[aria-pressed='true'] { background: #343443; color: var(--text); }
+.tog, .icon { display: flex; gap: 7px; align-items: center; padding: 6px 10px; border-radius: 9px; background: rgba(26, 26, 34, 0.93); color: var(--text-dim); }
+.icon { padding: 8px 9px; }
+.icon:hover, .tog:hover { color: var(--text); }
+.tog i { position: relative; width: 26px; height: 16px; border-radius: 9px; background: #3a3a49; transition: background 0.2s; }
+.tog i::after { content: ''; position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #c9c9d6; transition: left 0.2s; }
+.tog[aria-checked='true'] { color: var(--text); }
+.tog[aria-checked='true'] i { background: var(--accent); }
+.tog[aria-checked='true'] i::after { left: 12px; background: #fff; }
+.sample { font-size: 12px; color: var(--warn); }
+.note { margin: 0; padding: 6px 11px; border-radius: 8px; font-size: 12px; background: rgba(32, 32, 42, 0.95); color: var(--text); border: 1px solid var(--border); }
+.note.bad { color: var(--danger); }
+.side { position: absolute; right: 14px; top: 12px; bottom: 14px; width: 306px; }
+.time { position: absolute; left: 14px; right: 334px; bottom: 14px; }
+.empty { position: absolute; display: grid; place-items: center; text-align: center; pointer-events: none; }
+.empty div { display: grid; gap: 4px; padding: 12px 18px; border-radius: 10px; background: rgba(18, 18, 22, 0.86); }
+.empty span { color: var(--text-dim); }
+.ago { position: absolute; width: max-content; margin: 0 auto; display: flex; gap: 10px; align-items: center; padding: 5px 6px 5px 13px; border-radius: 20px; }
+.ago button { padding: 3px 11px; border: 0; border-radius: 14px; background: var(--accent); color: #071224; font-weight: 600; }
+@media (max-width: 900px) {
+  .top { right: 14px; }
+  .side { left: 14px; width: auto; top: auto; height: 38%; }
+  .time { right: 14px; bottom: calc(38% + 22px); height: 74px; }
 }
-.head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; margin-bottom: 12px; }
-.head h2 { margin: 0; }
-.filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.filters select { max-width: 200px; padding: 4px 8px; font-size: 12px; }
-.totals { margin-left: auto; display: flex; gap: 12px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.mock-pill {
-  padding: 1px 8px;
-  border-radius: 10px;
-  font-size: 11px;
-  color: var(--warn);
-  border: 1px solid var(--warn);
-}
-.seg-group { display: flex; }
-.seg {
-  background: transparent;
-  border: 1px solid var(--border);
-  border-right: none;
-  border-radius: 0;
-  padding: 3px 10px;
-  color: var(--text-dim);
-  font-size: 11px;
-}
-.seg:first-child { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
-.seg:last-child { border-right: 1px solid var(--border); border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
-.seg.active { color: var(--text); background: var(--panel); border-color: var(--accent); }
-
-.banner {
-  margin-bottom: 10px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 12px;
-  color: var(--warn);
-  background: rgba(255, 200, 87, 0.1);
-  border: 1px solid rgba(255, 200, 87, 0.35);
-}
-
-.body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 12px; }
-@media (max-width: 860px) {
-  .body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(260px, 1fr) minmax(160px, 40%); }
-}
-.map-col { display: flex; flex-direction: column; min-height: 0; gap: 6px; }
-.map-col > :first-child { flex: 1; }
-.map-skel { height: 100%; min-height: 260px; border-radius: 8px; }
-
-.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11px; }
-.legend span { display: inline-flex; align-items: center; gap: 5px; }
-.legend .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--role-c); }
-.legend .dash { width: 16px; border-top: 2px dashed var(--text-dim); }
-.legend .ring { width: 10px; height: 10px; border-radius: 50%; border: 1px dashed var(--text); }
-.legend .hollow { width: 8px; height: 8px; border-radius: 50%; border: 1.5px dashed var(--text-dim); }
-.r-you { --role-c: var(--map-you); }
-.r-pool { --role-c: var(--map-pool); }
-.r-server { --role-c: var(--map-server); }
-.r-exit { --role-c: var(--map-exit); }
-.r-dest { --role-c: var(--map-dest); }
-
-.side {
-  min-height: 0;
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.none { padding: 12px; font-size: 12px; }
-.row-item {
-  padding: 8px 10px;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--c);
-  border-radius: 6px;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 12px;
-  outline: none;
-}
-.row-item.active { background: var(--panel); border-color: var(--c); }
-.row-item.selected { box-shadow: 0 0 0 1px var(--c); }
-.row-item:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
-.r1 { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rate { font-variant-numeric: tabular-nums; flex: none; }
-.r2 { display: flex; gap: 4px; align-items: baseline; font-size: 11px; min-width: 0; }
-.r2 code { font-size: 11px; }
-.conns { margin-left: auto; flex: none; }
-.r2 .apps { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.r3, .r4 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.r4, .r5 { font-size: 11px; }
-/* No group: the app's initial on a badge shaped like the group icons. */
-.nogroup {
-  width: 18px; height: 18px; border-radius: 5px; flex: none;
-  display: inline-flex; align-items: center; justify-content: center;
-  font-size: 11px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0) 55%),
-    linear-gradient(135deg, var(--c), color-mix(in srgb, var(--c) 62%, #000));
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.35);
-  color: #fff; text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
-  font-weight: 700; text-transform: uppercase; letter-spacing: -0.02em;
-}
-
-.leaks {
-  margin: 0 0 10px;
-  border: 1px solid rgba(255, 200, 87, 0.4);
-  border-radius: 8px;
-  background: rgba(255, 200, 87, 0.08);
-}
-.leaks-head {
-  display: flex;
-  justify-content: space-between;
-  width: 100%;
-  padding: 8px 12px;
-  border: none;
-  background: transparent;
-  color: var(--warn);
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-}
-.leaks-why { margin: 0 12px 8px; font-size: 12px; }
-.leaks .error { margin: 0 12px 8px; }
-.leaks-table { width: calc(100% - 24px); margin: 0 12px 10px; border-collapse: collapse; font-size: 12px; }
-.leaks-table th { text-align: left; font-weight: 600; color: var(--text-dim); padding: 4px 6px; }
-.leaks-table td { padding: 4px 6px; border-top: 1px solid var(--border); vertical-align: middle; }
-.leaks-table td.act { text-align: right; white-space: nowrap; }
-
-.empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  text-align: center;
-  max-width: 460px;
-  margin: 0 auto;
-}
+@media (prefers-reduced-motion: reduce) { .map * { transition: none !important; } }
 </style>

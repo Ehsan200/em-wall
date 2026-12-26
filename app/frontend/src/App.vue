@@ -100,11 +100,16 @@ async function refreshSuggestCount() {
 let suggestTimer: number | undefined;
 
 // Suggestions → Rules hand-off: open a group's apply form on the Rules page.
-type OpenRequest = { seq: number; key: string; preset: { action: 'block' | 'route'; iface: string } | null };
+// Map → Rules: the same, with one rule (pattern) put in the add form.
+type OpenRequest = { seq: number; key: string; preset: { action: 'block' | 'route'; iface: string } | null; pattern?: string };
 const openRequest = ref<OpenRequest | null>(null);
 let openSeq = 0;
 function openGroup(key: string, preset: OpenRequest['preset']) {
   openRequest.value = { seq: ++openSeq, key, preset };
+  tab.value = 'rules';
+}
+function draftRule(pattern: string, iface: string) {
+  openRequest.value = { seq: ++openSeq, key: '', preset: { action: 'route', iface }, pattern };
   tab.value = 'rules';
 }
 const status = ref<ipc.StatusResult | null>(null);
@@ -487,7 +492,7 @@ onUnmounted(() => {
     <LogsPanel     v-else-if="tab==='logs'" />
     <DashboardPanel v-else-if="tab==='usage'" />
     <HealthPanel   v-else-if="tab==='health'" />
-    <MapPanel      v-else-if="tab==='map'" />
+    <MapPanel      v-else-if="tab==='map'" @draft-rule="draftRule" />
     <NetworkPanel  v-else-if="tab==='network'" />
     <ProxiesPanel  v-else-if="tab==='proxies'" />
     <XrayPanel     v-else-if="tab==='xray'" />

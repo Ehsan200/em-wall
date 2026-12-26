@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -162,6 +163,9 @@ type proxyResolver struct {
 }
 
 func (r *proxyResolver) HasProxy(name string) bool {
+	if isDirectUpstream(name) {
+		return true
+	}
 	_, err := r.store.GetByName(context.Background(), name)
 	return err == nil
 }
@@ -193,7 +197,10 @@ type proxyForwarder struct {
 	avoid   *siteAvoid         // members that keep failing one site, tried last for it; nil disables
 	live    *liveConns         // open splices, for closing stalled ones after a path change; nil disables
 	calls   *callWatch         // notes call media that went through the proxy; nil disables
-	logger  *log.Logger
+	checks  *challengeWatch    // picks the exit of bot-check hosts; nil = their own rule
+	// dialDirect dials the direct upstream (directdial.go); nil = unsupported.
+	dialDirect func(name string) (dialContext, error)
+	logger     *log.Logger
 }
 
 // logVia writes the per-connection "via proxy" line through the sampler,
@@ -265,7 +272,7 @@ const proxyTrafficFlushInterval = 20 * time.Second
 // recordTraffic forwards a sent/recv byte delta for host via proxy to the
 // aggregator, if one is wired. sent = client→proxy, recv = proxy→client.
 func (pf *proxyForwarder) recordTraffic(host, proxyName string, sent, recv int64) {
-	if pf.traffic != nil {
+	if pf.traffic != nil && !isDirectUpstream(proxyName) {
 		pf.traffic.Record(host, proxyName, sent, recv)
 	}
 }
@@ -298,6 +305,9 @@ func (pf *proxyForwarder) resetHealth() {
 // that does. It is only a starting preference — RankFrom still demotes an
 // unhealthy incumbent and still lets a much faster member take over.
 func (pf *proxyForwarder) incumbent(entry proxy.Entry) string {
+	if entry.Pinned {
+		return ""
+	}
 	for _, k := range stickyKeys(entry) {
 		if n := pf.sticky.Get(k); n != "" {
 			return n
@@ -331,6 +341,9 @@ func stickyKeys(entry proxy.Entry) [2]string {
 //
 // A brief outage, or a lost race, leaves the binding where it is.
 func (pf *proxyForwarder) settleBinding(entry proxy.Entry, used string, names, failed []string) {
+	if entry.Pinned {
+		return // the exit was another site's; this destination prefers none
+	}
 	for _, k := range stickyKeys(entry) {
 		cur := pf.sticky.Get(k)
 		if cur != "" && cur != used {
@@ -415,6 +428,9 @@ func (pf *proxyForwarder) orderedNames(entry proxy.Entry) []string {
 	if pf.latency != nil {
 		names = pf.latency.RankFrom(names, pf.incumbent(entry))
 	}
+	if entry.Pinned {
+		return names
+	}
 	return pf.avoid.demote(avoidSite(entry), names, pf.avoidKeys)
 }
 
@@ -437,6 +453,9 @@ func (pf *proxyForwarder) diversityKeys(name string) []string {
 // noteSiteCarried clears name's per-site failure record for entry: it just
 // answered or carried data for this site.
 func (pf *proxyForwarder) noteSiteCarried(entry proxy.Entry, name string) {
+	if entry.Pinned {
+		return
+	}
 	pf.avoid.clear(avoidSite(entry), pf.avoidKeys(name)...)
 }
 
@@ -480,6 +499,31 @@ func (pf *proxyForwarder) touchRoute(ip net.IP) {
 	pf.table.Touch(ip, proxyRouteKeepaliveTTL)
 }
 
+// followSite points a bot-check host's connection at the exit of the site
+// being checked (challengewatch.go). Every other entry, and a check no
+// visited site is known to use, comes back unchanged.
+func (pf *proxyForwarder) followSite(entry proxy.Entry) proxy.Entry {
+	names, site, ok := pf.checks.exitFor(context.Background(), entry.Hostname)
+	if !ok {
+		return entry
+	}
+	if ok, n := pf.sampler.allow("check|" + entry.Hostname + "|" + site); ok {
+		pf.logger.Printf("proxytun: %s is %s's bot check — leaving via %q like the site (+%d more suppressed)",
+			entry.Hostname, site, displayUpstream(names[0]), n)
+	}
+	entry.ProxyNames, entry.Pinned = names, true
+	return entry
+}
+
+// pathKey is a destination's health key. A pinned entry's path is its own:
+// a check host that is dead through one site's exit is fine through another.
+func pathKey(entry proxy.Entry, key string) string {
+	if entry.Pinned {
+		return key + "|" + entry.ProxyNames[0]
+	}
+	return key
+}
+
 func (pf *proxyForwarder) handle(conn net.Conn, local, remote *net.TCPAddr) {
 	defer conn.Close()
 	start := time.Now()
@@ -501,9 +545,10 @@ func (pf *proxyForwarder) handle(conn net.Conn, local, remote *net.TCPAddr) {
 	if target == "" {
 		target = local.IP.String()
 	}
-	pf.calls.observe(local.IP, target, local.Port)
+	defer pf.calls.begin(local.IP, target, local.Port)()
+	entry = pf.followSite(entry)
 
-	healthKey := tcpHealthKey(target, local.Port)
+	healthKey := pathKey(entry, tcpHealthKey(target, local.Port))
 
 	// A destination we already know is dead through this binding is closed
 	// at once rather than walked through the full fallback list again. The
@@ -567,6 +612,7 @@ func (pf *proxyForwarder) handle(conn net.Conn, local, remote *net.TCPAddr) {
 	}
 	defer upstream.Close()
 	pf.stats.established(used, time.Since(start))
+	pf.checks.visited(entry.Hostname, local.Port, entry.ProxyNames, used)
 
 	// Keep the fake-IP route + mapping alive for as long as we're splicing,
 	// so the TTL sweep can't cut this connection out from under us.
@@ -585,6 +631,7 @@ func (pf *proxyForwarder) handle(conn net.Conn, local, remote *net.TCPAddr) {
 	destIP, _ := netip.AddrFromSlice(local.IP)
 	tracked, untrack := pf.live.trackFlow(used, connFlow{
 		Host: entry.Hostname, DestIP: destIP.Unmap(), Port: uint16(local.Port), RuleID: entry.RuleID, Sent: int64(sent),
+		Call: pf.calls.callAt(local.IP, target, local.Port),
 	}, conn, upstream)
 	defer untrack()
 	spliceStart := time.Now()
@@ -637,20 +684,22 @@ func (pf *proxyForwarder) handle(conn net.Conn, local, remote *net.TCPAddr) {
 // strike against it so ranking demotes it once the failure repeats.
 func (pf *proxyForwarder) noteUpstreamFailure(entry proxy.Entry, name string) {
 	pf.stats.blamed(name)
-	for _, k := range stickyKeys(entry) {
-		// One failure doesn't move the destination (see settleBinding); a
-		// run of them past stickyMoveAfter does, for host and site alike.
-		if pf.sticky.Miss(k, name) {
-			pf.sticky.Drop(k, name)
+	if !entry.Pinned {
+		for _, k := range stickyKeys(entry) {
+			// One failure doesn't move the destination (see settleBinding); a
+			// run of them past stickyMoveAfter does, for host and site alike.
+			if pf.sticky.Miss(k, name) {
+				pf.sticky.Drop(k, name)
+			}
+		}
+		if site := avoidSite(entry); pf.avoid.strike(site, pf.avoidKeys(name)...) {
+			if ok, n := pf.sampler.allow("avoid|" + site + "|" + name); ok {
+				pf.logger.Printf("proxytun: %q keeps failing %s — trying it last there for %s (+%d more suppressed)",
+					name, site, siteAvoidFor, n)
+			}
 		}
 	}
-	if site := avoidSite(entry); pf.avoid.strike(site, pf.avoidKeys(name)...) {
-		if ok, n := pf.sampler.allow("avoid|" + site + "|" + name); ok {
-			pf.logger.Printf("proxytun: %q keeps failing %s — trying it last there for %s (+%d more suppressed)",
-				name, site, siteAvoidFor, n)
-		}
-	}
-	if pf.latency != nil {
+	if pf.latency != nil && !isDirectUpstream(name) {
 		pf.latency.Fail(name)
 	}
 }
@@ -663,7 +712,7 @@ func (pf *proxyForwarder) noteUpstreamFailure(entry proxy.Entry, name string) {
 // using happily.
 func (pf *proxyForwarder) noteUpstreamSuccess(name string) {
 	pf.witness.saw(name)
-	if pf.latency != nil {
+	if pf.latency != nil && !isDirectUpstream(name) {
 		pf.latency.Succeed(name)
 	}
 }
@@ -825,6 +874,9 @@ func (pf *proxyForwarder) serialRound(ctx context.Context, entry proxy.Entry, lo
 
 // dialMember opens one member's tunnel to the destination.
 func (pf *proxyForwarder) dialMember(ctx context.Context, entry proxy.Entry, local *net.TCPAddr, name string) (net.Conn, error) {
+	if isDirectUpstream(name) {
+		return pf.dialDirectly(ctx, "tcp", name, entry, local.IP, local.Port)
+	}
 	p, err := pf.store.GetByName(ctx, name)
 	if err != nil {
 		return nil, err
@@ -836,6 +888,24 @@ func (pf *proxyForwarder) dialMember(ctx context.Context, entry proxy.Entry, loc
 	actx, cancel := context.WithTimeout(ctx, proxyDialAttemptTimeout)
 	defer cancel()
 	return dialer.Dial(actx, entry.Hostname, local.IP, local.Port)
+}
+
+// dialDirectly opens a connection from this machine itself.
+func (pf *proxyForwarder) dialDirectly(ctx context.Context, network, name string, entry proxy.Entry, ip net.IP, port int) (net.Conn, error) {
+	if pf.dialDirect == nil {
+		return nil, errors.New("no direct upstream")
+	}
+	dc, err := pf.dialDirect(name)
+	if err != nil {
+		return nil, err
+	}
+	host := entry.Hostname
+	if host == "" {
+		host = ip.String()
+	}
+	actx, cancel := context.WithTimeout(ctx, proxyDialAttemptTimeout)
+	defer cancel()
+	return dc(actx, network, net.JoinHostPort(host, strconv.Itoa(port)))
 }
 
 // dialResult is one raced attempt's outcome.
@@ -1177,8 +1247,9 @@ func (pf *proxyForwarder) handleUDP(conn net.Conn, local, remote *net.UDPAddr) {
 		pf.logger.Printf("proxytun/udp: no proxy mapping for %s (from %s); dropping", local.IP, remote.IP)
 		return
 	}
-	pf.calls.observe(local.IP, target, local.Port)
-	healthKey := udpHealthKey(target, local.Port)
+	defer pf.calls.begin(local.IP, target, local.Port)()
+	entry = pf.followSite(entry)
+	healthKey := pathKey(entry, udpHealthKey(target, local.Port))
 
 	dctx, cancel := context.WithTimeout(context.Background(), proxyConnectDeadline)
 	// Associating walks the same binding with the same retry budget as a
@@ -1192,20 +1263,21 @@ func (pf *proxyForwarder) handleUDP(conn net.Conn, local, remote *net.UDPAddr) {
 		}
 		return
 	}
-	session, used, err := pf.associateUDP(dctx, entry, nil)
+	session, used, err := pf.associateUDP(dctx, entry, local.Port, nil)
 	release()
 	cancel()
 	if session == nil {
 		pf.logger.Printf("proxytun/udp: %s:%d — no usable proxy: %v", target, local.Port, err)
 		return
 	}
+	pf.checks.visited(entry.Hostname, local.Port, entry.ProxyNames, used)
 
 	// The session can be replaced mid-flow when it turns out to be dead (see
 	// the watchdog below), so the pumps read it from cur instead of closing
 	// over one pointer. Publish order on a swap is always: store the new
 	// session, THEN close the old one — that's what lets a pump tell "we were
 	// swapped, keep going" apart from "this flow is over".
-	var cur atomic.Pointer[proxy.UDPSession]
+	var cur atomic.Pointer[udpRelay]
 	cur.Store(session)
 
 	// Snapshot the watchdog tuning once per flow rather than re-reading the
@@ -1217,6 +1289,12 @@ func (pf *proxyForwarder) handleUDP(conn net.Conn, local, remote *net.UDPAddr) {
 
 	startedAt := time.Now()
 	pf.logVia("proxytun/udp", target, local.Port, used)
+	destIP, _ := netip.AddrFromSlice(local.IP)
+	meter := pf.live.trackUDP(used, connFlow{
+		Host: entry.Hostname, DestIP: destIP.Unmap(), Port: uint16(local.Port), RuleID: entry.RuleID,
+		Call: pf.calls.callAt(local.IP, target, local.Port),
+	})
+	defer meter.end()
 
 	// usedName is the proxy currently carrying the flow (byte accounting
 	// follows it); chain is the human-readable history for the closing log.
@@ -1233,7 +1311,7 @@ func (pf *proxyForwarder) handleUDP(conn net.Conn, local, remote *net.UDPAddr) {
 		once.Do(func() {
 			closed.Store(true)
 			_ = conn.Close()
-			_ = cur.Load().Close()
+			_ = cur.Load().close()
 		})
 	}
 	defer shutdown()
@@ -1265,9 +1343,8 @@ func (pf *proxyForwarder) handleUDP(conn net.Conn, local, remote *net.UDPAddr) {
 	// closes (the proxy dropped the association). One per session: after a
 	// swap the retired session's watcher must NOT kill the live flow, which
 	// it detects by no longer being the current session.
-	watchCtrl := func(s *proxy.UDPSession) {
-		b := make([]byte, 1)
-		_, _ = s.CtrlConn().Read(b)
+	watchCtrl := func(s *udpRelay) {
+		s.waitClosed()
 		if closed.Load() || cur.Load() != s {
 			return
 		}
@@ -1287,18 +1364,19 @@ func (pf *proxyForwarder) handleUDP(conn net.Conn, local, remote *net.UDPAddr) {
 			if n > 0 {
 				lastActive.Store(time.Now().UnixNano())
 				s := cur.Load()
-				if werr := s.WriteTo(buf[:n], target, local.Port); werr != nil {
+				if werr := s.send(buf[:n], target, local.Port); werr != nil {
 					// A swap can close this session out from under us. Resend
 					// through the replacement instead of dropping the flow.
 					ns := cur.Load()
 					if closed.Load() || ns == s {
 						return
 					}
-					if werr := ns.WriteTo(buf[:n], target, local.Port); werr != nil {
+					if werr := ns.send(buf[:n], target, local.Port); werr != nil {
 						return
 					}
 				}
 				sentBytes.Add(int64(n))
+				meter.add(n, 0)
 			}
 			if rerr != nil {
 				return
@@ -1313,13 +1391,14 @@ func (pf *proxyForwarder) handleUDP(conn net.Conn, local, remote *net.UDPAddr) {
 		buf := make([]byte, 64*1024)
 		for {
 			s := cur.Load()
-			n, rerr := s.Read(buf)
+			n, rerr := s.recv(buf)
 			if n > 0 {
 				lastActive.Store(time.Now().UnixNano())
 				if _, werr := conn.Write(buf[:n]); werr != nil {
 					return
 				}
 				recvBytes.Add(int64(n))
+				meter.add(0, n)
 			}
 			if rerr != nil {
 				// Same distinction as the writer: a swapped-out session errors
@@ -1367,7 +1446,7 @@ func (pf *proxyForwarder) handleUDP(conn net.Conn, local, remote *net.UDPAddr) {
 		flush() // bill what we sent to the association that swallowed it
 
 		actx, cancel := context.WithTimeout(context.Background(), proxyConnectDeadline)
-		ns, nname, aerr := pf.associateUDP(actx, entry, tried)
+		ns, nname, aerr := pf.associateUDP(actx, entry, local.Port, tried)
 		cancel()
 		if ns == nil {
 			pf.logger.Printf("proxytun/udp: %s:%d — re-associate failed: %v", target, local.Port, aerr)
@@ -1382,7 +1461,15 @@ func (pf *proxyForwarder) handleUDP(conn net.Conn, local, remote *net.UDPAddr) {
 		nameMu.Unlock()
 
 		cur.Store(ns) // publish first…
-		_ = old.Close()
+		_ = old.close()
+		if closed.Load() {
+			// The flow ended while ns was being set up. shutdown runs once
+			// and has closed the old session, so ns is closed here. (If it
+			// is running right now it may close ns too; that is harmless.)
+			_ = ns.close()
+			return true
+		}
+		meter.move(nname)
 		go watchCtrl(ns)
 		noReplySince.Store(time.Now().UnixNano())
 		pf.logger.Printf("proxytun/udp: %s:%d silent via %q after %s — re-associated via %q",
@@ -1480,7 +1567,7 @@ func humanBytes(n int64) string {
 // produced a dead association for this flow, so prefer anything else — but a
 // second association on the same proxy usually works, so it beats no relay at
 // all when the binding has a single name.
-func (pf *proxyForwarder) associateUDP(ctx context.Context, entry proxy.Entry, tried map[string]struct{}) (*proxy.UDPSession, string, error) {
+func (pf *proxyForwarder) associateUDP(ctx context.Context, entry proxy.Entry, port int, tried map[string]struct{}) (*udpRelay, string, error) {
 	var lastErr error
 	var failed []string
 	names := pf.orderedNames(entry)
@@ -1498,6 +1585,14 @@ func (pf *proxyForwarder) associateUDP(ctx context.Context, entry proxy.Entry, t
 	}
 	for round := 1; round <= proxyDialMaxRounds; round++ {
 		for _, name := range names {
+			if isDirectUpstream(name) {
+				c, err := pf.dialDirectly(ctx, "udp", name, entry, nil, port)
+				if err != nil {
+					lastErr = err
+					continue
+				}
+				return directRelay(c), name, nil
+			}
 			p, err := pf.store.GetByName(ctx, name)
 			if err != nil {
 				lastErr = err
@@ -1525,7 +1620,7 @@ func (pf *proxyForwarder) associateUDP(ctx context.Context, entry proxy.Entry, t
 			if len(tried) == 0 {
 				pf.settleBinding(entry, name, names, failed)
 			}
-			return sess, name, nil
+			return socksRelay(sess), name, nil
 		}
 		if ctx.Err() != nil {
 			break

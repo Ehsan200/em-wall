@@ -200,10 +200,8 @@ onUnmounted(() => stopPoll?.());
     <div v-if="stats?.callStray?.length" class="parked call-stray">
       <span class="label">Call media through the proxy</span>
       <span class="muted">
-        This call media went through a proxy instead of leaving direct, and calls through a proxy
-        without UDP lag. Google Meet: the range isn't in "Google Meet media (direct)"; add it as a
-        direct rule. Microsoft Teams: a rule still routes it; apply "Microsoft Teams media (direct)",
-        or switch that rule to direct.
+        Settings → Calls sends these calls direct, but this media still went through a proxy, where
+        it can lag. The service may be using new addresses. If calls lag, add a direct rule for them.
       </span>
       <div class="parked-list">
         <span v-for="c in stats.callStray" :key="c.service + '|' + c.dest" class="pill"

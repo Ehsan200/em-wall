@@ -19,6 +19,10 @@ type Entry struct {
 	Hostname   string
 	ExpiresAt  time.Time
 	RuleID     int64
+	// Pinned: ProxyNames were chosen for this one connection, not by the
+	// destination's own rule. Nothing about the destination may be learned
+	// from it (which upstream it prefers, which one fails it).
+	Pinned bool
 }
 
 // Table is the IP → proxy mapping populated by the DNS layer and

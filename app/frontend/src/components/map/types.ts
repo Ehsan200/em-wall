@@ -1,12 +1,9 @@
-// Plain mirrors of the map.paths DTOs in core/ipc/protocol.go
-// (MapPathsResult / MapFlowDTO / MapHopDTO). The generated wailsjs classes
-// are structurally assignable to these, and the dev mock can build them as
-// object literals.
-
-export type HopRole = 'you' | 'pool' | 'server' | 'exit' | 'dest';
+// Plain mirrors of the map DTOs in core/ipc/protocol.go. The generated
+// wailsjs classes are structurally assignable to these, and the dev mock can
+// build them as object literals.
 
 export interface MapHop {
-  role: string;
+  role: string; // you | pool | server | exit | dest
   label: string;
   host?: string;
   ip?: string;
@@ -21,6 +18,8 @@ export interface MapHop {
   anycast: boolean;
   uncertain: boolean;
   alternatives?: string[];
+  state?: string; // ok | flaky | down, "" = not measured
+  ms?: number;
 }
 
 export interface MapFlow {
@@ -36,30 +35,61 @@ export interface MapFlow {
   rateDown: number;
   bytesUp: number;
   bytesDown: number;
-  // A connection that bypasses em-wall (shown while it is switched off):
-  // group is the group its sockets were credited to (icon shown), else
-  // "app:NAME" (no icon, the app's initial). Hosts are names where em-wall
-  // answered for the address, else "Org · address".
+  // A connection that doesn't go through a proxy: group is the group its
+  // sockets were credited to (icon shown), else "app:NAME" (no icon, the
+  // app's initial). Hosts are names where em-wall answered for the address,
+  // else "Org · address".
   direct?: boolean;
   // For a direct flow credited to a group: the apps behind it.
   apps?: string[] | null;
-}
-
-// A flow as the panel shows it: the DTO plus its identity and display bits.
-export interface ViewFlow {
-  key: string;
-  flow: MapFlow;
-  color: string;
-  rate: number;
-  label: string;
+  quic?: number; // how many of conns are QUIC
+  // "meet" | "teams" when this is a call's media; group then only says which
+  // icon to show.
+  call?: string;
 }
 
 export interface MapResult {
   flows: MapFlow[] | null;
+  you?: MapHop;
+  down?: MapHop[] | null; // servers that carried traffic lately and are out
   cityData: boolean;
   generatedAt: string;
   // "direct" while em-wall is off: flows are the machine's own connections.
   mode?: string;
+}
+
+export interface MapEvent { at: number; kind: string; name?: string }
+
+export interface MapHistoryResult {
+  paths: { id: number; flow: MapFlow }[] | null;
+  samples: {
+    at: number; // unix seconds
+    flows: { id: number; up: number; down: number; conns: number; quic?: number }[] | null;
+    down?: MapHop[] | null;
+  }[] | null;
+  events: MapEvent[] | null;
+}
+
+// The parts of ipc.LeakDTO the map uses.
+export interface Leak {
+  app: string;
+  ip: string;
+  org: string;
+  kind: string;
+  groupKey: string;
+  groupName: string;
+  rulePattern: string;
+  ruleIface: string;
+  suggest: string;
+  conns: number;
+  country: string;
+  countryName: string;
+  city: string;
+  lat: number;
+  lon: number;
+  precision: string;
+  rateUp: number;
+  rateDown: number;
 }
 
 export const ROLE_LABEL: Record<string, string> = {
@@ -70,23 +100,8 @@ export const ROLE_LABEL: Record<string, string> = {
   dest: 'Destination',
 };
 
-// Draw order of roles inside a city cluster (first wins the marker colour).
-export const ROLE_ORDER = ['you', 'dest', 'exit', 'server', 'pool'];
-
 export function placed(h: MapHop): boolean {
   return h.precision === 'city' || h.precision === 'country';
-}
-
-// Stable identity of a flow across polls: the daemon aggregates by
-// (group, iface, upstream, pool, dest country+city), so the same tuple
-// built from the hops is the same flow.
-export function flowKey(f: MapFlow): string {
-  const hops = (f.hops ?? []).map((h) => `${h.role}:${h.ip || h.label}:${h.country}:${h.city}`);
-  return [f.group, f.iface, f.upstream, ...hops].join('|');
-}
-
-export function flowRate(f: MapFlow): number {
-  return (f.rateUp || 0) + (f.rateDown || 0);
 }
 
 export function fmtRate(bps: number): string {
@@ -105,25 +120,7 @@ export function fmtBytes(n: number): string {
   return `${(n / (1 << 30)).toFixed(2)} GB`;
 }
 
-export function hopPlace(h: MapHop): string {
-  if (!placed(h)) return 'location unknown';
-  const country = h.countryName || h.country;
-  return h.city ? `${h.city}, ${country}` : country;
-}
-
-// Short place name for path summaries ("Tehran → Frankfurt → …").
-export function hopShortPlace(h: MapHop): string {
-  if (!placed(h)) return '?';
-  return h.city || h.countryName || h.country || '?';
-}
-
-export function groupColor(f: MapFlow): string {
-  const c = (f.groupColor || '').trim();
-  return c || 'var(--accent)';
-}
-
-// hasGroupIcon: the flow is drawn with its group's icon — every proxied
-// flow with a group, and a direct one credited to a group (not "app:").
-export function hasGroupIcon(f: MapFlow): boolean {
-  return !!f.group && !f.group.startsWith('app:');
+// Short place name ("Frankfurt", or the country when that is all we know).
+export function hopCity(h: MapHop): string {
+  return placed(h) ? h.city || h.countryName || h.country : '';
 }

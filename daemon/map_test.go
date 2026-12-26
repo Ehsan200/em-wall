@@ -32,6 +32,7 @@ type fakeMapEnv struct {
 	ups      map[string]mapUpstream
 	carriers map[string][]mapPoolNode
 	exits    map[string]string
+	standing map[string]ipc.MapHopDTO
 	public   string
 	hosts    map[string]netip.Addr
 	resolved []string
@@ -47,7 +48,11 @@ func (f *fakeMapEnv) upstream(n string) mapUpstream {
 }
 func (f *fakeMapEnv) poolCarriers(n string) []mapPoolNode { return f.carriers[n] }
 func (f *fakeMapEnv) exitIP(n string) string              { return f.exits[n] }
-func (f *fakeMapEnv) publicIP() string                    { return f.public }
+func (f *fakeMapEnv) health(n string) (string, int) {
+	h := f.standing[n]
+	return h.State, h.Ms
+}
+func (f *fakeMapEnv) publicIP() string { return f.public }
 func (f *fakeMapEnv) resolveDest(h, via string) (netip.Addr, bool) {
 	if f.destVia == nil {
 		f.destVia = map[string]string{}
@@ -151,6 +156,7 @@ func TestBuildMapFlowsAggregates(t *testing.T) {
 		{name: "_xray_m", flow: connFlow{Host: "b.spotify.com", DestIP: ipFake, RuleID: 1}, up: 20, down: 900, rateUp: 2, rateDown: 20},
 		{name: "_xray_m", flow: connFlow{Host: "c.spotify.com", DestIP: ipFake, RuleID: 1}, up: 1, down: 1},
 		{name: "_xray_solo", flow: connFlow{Host: ipNyc.String(), DestIP: ipNyc, RuleID: 2}, up: 5, down: 5, rateDown: 100},
+		{name: directUpstream, flow: connFlow{Host: "challenges.cloudflare.com", DestIP: ipFake, RuleID: 1}, up: 5, down: 5, rateDown: 500}, // not drawn
 	}
 	flows := buildMapFlows(conns, env, testLocator(), ipc.MapPathsParams{})
 	if len(flows) != 3 {

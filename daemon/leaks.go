@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"log"
+	"net"
 	"net/netip"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/ehsan/em-wall/core/decision"
 	"github.com/ehsan/em-wall/core/geo"
 	"github.com/ehsan/em-wall/core/groups"
 	"github.com/ehsan/em-wall/core/ipc"
@@ -145,6 +147,16 @@ func (w *leakWatch) count() int {
 	return len(w.found)
 }
 
+// leaking reports whether a socket is one of the current findings.
+func (w *leakWatch) leaking(c directFlow) bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.found[c.app+"|"+c.remote.String()] != nil
+}
+
 func (w *leakWatch) scanLocked(ctx context.Context) {
 	now := w.now()
 	w.scannedAt = now
@@ -165,6 +177,9 @@ func (w *leakWatch) scanLocked(ctx context.Context) {
 	}
 	seen := map[string]bool{}
 	for _, c := range w.sampler.sample(ctx, now) {
+		if w.d.meantDirect(c.remote) {
+			continue
+		}
 		t, ok := matchLeak(w.targets, c)
 		if !ok {
 			continue
@@ -183,25 +198,47 @@ func (w *leakWatch) scanLocked(ctx context.Context) {
 			}}
 			if l, ok := loc.Locate(c.remote); ok {
 				f.Org, f.Country = l.Org, l.Country
+				f.CountryName, f.City = l.CountryName, l.City
+				f.Lat, f.Lon, f.Precision = l.Lat, l.Lon, l.Precision
 			}
 			w.found[key] = f
+			w.d.mapHist.event(ipc.MapEventLeak, c.app)
 			log.Printf("em-walld: leak: %s → %s via %s bypasses rule %q (%s)", c.app, c.remote, c.iface, t.pattern, t.kind)
 		}
 		if !seen[key] {
 			seen[key] = true
-			f.Conns = 0
+			f.Conns, f.RateUp, f.RateDown = 0, 0, 0
 		}
 		f.Conns++
+		f.RateUp += c.rateOut
+		f.RateDown += c.rateIn
 		f.Iface = c.iface
 		f.last = now
 	}
 	for k, f := range w.found {
-		if now.Sub(f.last) >= leakForget {
+		a, _ := netip.ParseAddr(f.IP)
+		if now.Sub(f.last) >= leakForget || w.d.meantDirect(a) {
 			delete(w.found, k)
 		} else if !seen[k] {
-			f.Conns = 0 // remembered, not open right now
+			f.Conns, f.RateUp, f.RateDown = 0, 0, 0 // remembered, not open right now
 		}
 	}
+}
+
+// meantDirect reports whether a leaves direct on purpose although a route
+// rule covers it: call media while its switch sends it direct, or an allow
+// rule that wins over the route.
+func (d *handlerDeps) meantDirect(a netip.Addr) bool {
+	for _, p := range d.calls.directRanges() {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	if d.engine == nil || !a.IsValid() {
+		return false
+	}
+	dec := d.engine.DecideIP(net.IP(a.AsSlice()))
+	return dec.Outcome == decision.OutcomeAllow && dec.RuleID != 0
 }
 
 // matchLeak reports the first target whose range holds c's address when c

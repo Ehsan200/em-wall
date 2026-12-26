@@ -3,37 +3,32 @@ package main
 import (
 	"context"
 	"net"
-	"sort"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/ehsan/em-wall/core/ipc"
-	"github.com/ehsan/em-wall/core/routing"
 	"github.com/ehsan/em-wall/core/rules"
 )
 
-func TestCallWatch_MeetRecordsOnlyMediaOutsideTheList(t *testing.T) {
+func TestCallWatch_MeetRecordsMediaThroughTheProxy(t *testing.T) {
 	var logs []string
 	w := newCallWatch(func(f string, a ...any) { logs = append(logs, f) })
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	w.now = func() time.Time { return now }
+	w.directSince = func(string) (time.Time, bool) { return now.Add(-time.Hour), true }
 
-	w.observe(net.ParseIP("74.125.250.129"), "", 19305)              // published range: ignored
-	w.observe(net.ParseIP("142.250.82.208"), "142.250.82.208", 3478) // bare address as host: still raw-IP
-	w.observe(net.ParseIP("74.125.251.7"), "", 443)                  // not a media port
-	w.observe(net.ParseIP("1.2.3.4"), "", 3478)                      // not Google: any STUN server uses 3478
-	w.observe(net.ParseIP("2001:4860::1"), "", 19302)                // IPv6 never reaches the proxy
-	w.observe(net.ParseIP("198.18.0.5"), "stun.l.google.com", 19302) // named: not Meet's SDP media
+	w.begin(net.ParseIP("74.125.251.7"), "", 443)                  // not a media port
+	w.begin(net.ParseIP("1.2.3.4"), "", 3478)                      // not Google: any STUN server uses 3478
+	w.begin(net.ParseIP("2001:4860::1"), "", 19302)                // IPv6 never reaches the proxy
+	w.begin(net.ParseIP("198.18.0.5"), "stun.l.google.com", 19302) // named: not Meet's SDP media
 	if got := w.snapshot(); len(got) != 0 {
 		t.Fatalf("nothing should be recorded, got %+v", got)
 	}
 
-	w.observe(net.ParseIP("74.125.251.7"), "", 19305)
-	w.observe(net.ParseIP("74.125.251.9"), "", 3478)
+	w.begin(net.ParseIP("74.125.251.7"), "", 19305)
+	w.begin(net.ParseIP("74.125.251.9"), "74.125.251.9", 3478) // bare address as host: still raw-IP
 	now = now.Add(time.Minute)
-	w.observe(net.ParseIP("173.194.10.1"), "", 19302)
+	w.begin(net.ParseIP("173.194.10.1"), "", 19302)
 	got := w.snapshot()
 	if len(got) != 2 {
 		t.Fatalf("want two /24s, got %+v", got)
@@ -53,7 +48,7 @@ func TestCallWatch_MeetRecordsOnlyMediaOutsideTheList(t *testing.T) {
 		t.Errorf("records past retention must go, got %+v", got)
 	}
 	var nilWatch *callWatch
-	nilWatch.observe(net.ParseIP("74.125.251.7"), "", 19305)
+	nilWatch.begin(net.ParseIP("74.125.251.7"), "", 19305)
 	if s := nilWatch.snapshot(); s == nil || len(s) != 0 {
 		t.Error("nil watch must be inert and snapshot to an empty list")
 	}
@@ -64,21 +59,22 @@ func TestCallWatch_TeamsRecordsRelaysAndMediaRangesThroughTheProxy(t *testing.T)
 	w := newCallWatch(func(f string, a ...any) { logs = append(logs, f) })
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	w.now = func() time.Time { return now }
+	w.directSince = func(string) (time.Time, bool) { return now.Add(-time.Hour), true }
 
-	w.observe(net.ParseIP("198.18.0.9"), "teams.microsoft.com", 443)        // signaling, not media
-	w.observe(net.ParseIP("198.18.0.9"), "config.teams.microsoft.com", 443) // not a relay
-	w.observe(net.ParseIP("52.124.0.1"), "", 3478)                          // outside Teams ranges
+	w.begin(net.ParseIP("198.18.0.9"), "teams.microsoft.com", 443)        // signaling, not media
+	w.begin(net.ParseIP("198.18.0.9"), "config.teams.microsoft.com", 443) // not a relay
+	w.begin(net.ParseIP("52.124.0.1"), "", 3478)                          // outside Teams ranges
 	if got := w.snapshot(); len(got) != 0 {
 		t.Fatalf("nothing should be recorded, got %+v", got)
 	}
 
 	fake := net.ParseIP("198.18.0.10")
-	w.observe(fake, "gateway-world.az.relay.teams.cloud.microsoft", 3478)
-	w.observe(fake, "gateway-world.az.relay.teams.cloud.microsoft", 443) // TCP fallback is media too
+	w.begin(fake, "gateway-world.az.relay.teams.cloud.microsoft", 3478)
+	w.begin(fake, "gateway-world.az.relay.teams.cloud.microsoft", 443) // TCP fallback is media too
 	now = now.Add(time.Minute)
-	w.observe(fake, "worldaz.relay.teams.microsoft.com", 3479)
+	w.begin(fake, "worldaz.relay.teams.microsoft.com", 3479)
 	now = now.Add(time.Minute)
-	w.observe(net.ParseIP("52.113.4.20"), "", 3480)
+	w.begin(net.ParseIP("52.113.4.20"), "", 3480)
 
 	got := w.snapshot()
 	if len(got) != 3 {
@@ -101,81 +97,69 @@ func TestCallWatch_TeamsRecordsRelaysAndMediaRangesThroughTheProxy(t *testing.T)
 	}
 }
 
-type routeRecorder struct {
-	mu    sync.Mutex
-	calls []string
-}
+// Media on the proxy is only worth reporting once its service has been going
+// direct for a while: before that it is where it should be.
+func TestCallWatch_RecordsNothingUntilTheServiceIsDirect(t *testing.T) {
+	w := newCallWatch(nil)
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	w.now = func() time.Time { return now }
+	meet := net.ParseIP("74.125.250.129")
 
-func (r *routeRecorder) Run(_ context.Context, name string, args ...string) ([]byte, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, name+" "+strings.Join(args, " "))
-	return nil, nil
-}
-
-func activeDests(m *routing.Manager) []string {
-	var out []string
-	for _, a := range m.Active() {
-		out = append(out, a.Host)
+	w.begin(meet, "", 19305)
+	w.directSince = func(string) (time.Time, bool) { return time.Time{}, false }
+	w.begin(meet, "", 19305)
+	since := now
+	w.directSince = func(string) (time.Time, bool) { return since, true }
+	w.begin(meet, "", 19305)
+	if got := w.snapshot(); len(got) != 0 {
+		t.Fatalf("recorded too early: %+v", got)
 	}
-	sort.Strings(out)
-	return out
-}
-
-// A direct rule inside a routed range must take its addresses out of the
-// kernel route, and deleting it must put them back.
-func TestReconcileIPRoutes_DirectExceptionCarvesAndHeals(t *testing.T) {
-	d := newTestDeps(t)
-	ctx := context.Background()
-	d.router = routing.New(&routeRecorder{})
-	d.proxyTun = "utun9"
-
-	addRule(t, d, "74.125.0.0/16", "xray:jojo")
-	d.reconcileIPRoutes(ctx)
-	if got := activeDests(d.router); strings.Join(got, " ") != "74.125.0.0/16" {
-		t.Fatalf("before: got %v", got)
-	}
-
-	allow, err := d.store.Add(ctx, rules.Rule{Pattern: "74.125.250.0/24", Action: rules.ActionAllow, Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	d.reconcileIPRoutes(ctx)
-	got := activeDests(d.router)
-	if len(got) != 8 {
-		t.Fatalf("want the /16 split into 8 pieces, got %v", got)
-	}
-	meet := net.ParseIP("74.125.250.10")
-	for _, dest := range got {
-		if _, n, err := net.ParseCIDR(dest); err == nil && n.Contains(meet) {
-			t.Errorf("piece %s still routes the direct range", dest)
-		}
-		if dest == "74.125.0.0/16" {
-			t.Error("the whole /16 is still installed")
-		}
-	}
-
-	if err := d.store.Delete(ctx, allow.ID); err != nil {
-		t.Fatal(err)
-	}
-	d.reconcileIPRoutes(ctx)
-	if got := activeDests(d.router); strings.Join(got, " ") != "74.125.0.0/16" {
-		t.Fatalf("after deleting the exception: got %v", got)
+	now = now.Add(callStrayGrace + time.Second)
+	w.begin(meet, "", 19305)
+	if got := w.snapshot(); len(got) != 1 {
+		t.Fatalf("want the stray, got %+v", got)
 	}
 }
 
-// A google-meet rule must survive a google-media feed refresh even if the
-// feed lists the same prefix and later drops it.
+func TestCallWatch_InCall(t *testing.T) {
+	w := newCallWatch(nil)
+	endA := w.begin(net.ParseIP("74.125.250.129"), "", 19305)
+	endB := w.begin(net.ParseIP("74.125.250.129"), "", 3478)
+	w.begin(net.ParseIP("52.113.4.20"), "", 443) // Teams' web endpoint, not a call
+	if !w.inCall(callServiceMeet) || w.inCall(callServiceTeams) {
+		t.Fatalf("meet %v teams %v, want true false", w.inCall(callServiceMeet), w.inCall(callServiceTeams))
+	}
+	endA()
+	endA() // twice is once
+	if !w.inCall(callServiceMeet) {
+		t.Fatal("one flow is still open")
+	}
+	endB()
+	if w.inCall(callServiceMeet) {
+		t.Fatal("the call ended")
+	}
+	var nilWatch *callWatch
+	if nilWatch.inCall(callServiceMeet) {
+		t.Fatal("nil watch is in a call")
+	}
+}
+
+// A fixed group's rule must survive a dynamic group's feed refresh even if
+// the feed lists the same prefix and later drops it.
 func TestReconcileDynamicGroupRules_LeavesFixedGroupRulesAlone(t *testing.T) {
+	const fixed = "149.154.160.0/20" // telegram
+	if _, ok := staticGroupIPPatterns()[fixed]; !ok {
+		t.Fatalf("%s is no longer a fixed group's pattern", fixed)
+	}
 	d := newTestDeps(t)
 	ctx := context.Background()
 	addRule(t, d, "74.125.0.0/16", "xray:jojo")
-	if _, err := d.store.Add(ctx, rules.Rule{Pattern: "74.125.250.0/24", Action: rules.ActionAllow, Enabled: true}); err != nil {
+	if _, err := d.store.Add(ctx, rules.Rule{Pattern: fixed, Action: rules.ActionAllow, Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	d.reconcileDynamicGroupRules(ctx, []string{"74.125.0.0/16", "74.125.250.0/24"}, []string{"74.125.0.0/16"})
-	r, ok := patternSet(t, d)["74.125.250.0/24"]
+	d.reconcileDynamicGroupRules(ctx, []string{"74.125.0.0/16", fixed}, []string{"74.125.0.0/16"})
+	r, ok := patternSet(t, d)[fixed]
 	if !ok || r.Action != rules.ActionAllow {
-		t.Fatalf("google-meet's direct rule was changed or deleted: %+v ok=%v", r, ok)
+		t.Fatalf("the fixed group's rule was changed or deleted: %+v ok=%v", r, ok)
 	}
 }
